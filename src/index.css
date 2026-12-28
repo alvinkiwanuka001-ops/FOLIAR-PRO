@@ -82,37 +82,46 @@
   scrollbar-width: none;
 }
 
-@keyframes foliarDropIn {
+@keyframes foliar3dOrbit {
   0% {
     opacity: 0;
-    transform: translateY(-28px) scale(0.92);
+    transform: translateY(-28px) translateZ(-36px) rotateX(10deg) rotateY(-18deg) scale(0.92);
   }
-  65% {
+  42% {
     opacity: 1;
-    transform: translateY(4px) scale(1.015);
+    transform: translateY(0px) translateZ(20px) rotateX(-3deg) rotateY(16deg) scale(1.02);
+  }
+  74% {
+    opacity: 1;
+    transform: translateY(0px) translateZ(8px) rotateX(5deg) rotateY(-5deg) scale(1);
   }
   100% {
     opacity: 1;
-    transform: translateY(0) scale(1);
+    transform: translateY(0px) translateZ(0px) rotateX(0deg) rotateY(0deg) scale(1);
   }
 }
 
-@keyframes foliarSheen {
+@keyframes foliar3dSheen {
   0% {
-    transform: translateX(-140%) skewX(-22deg);
+    transform: translateX(-150%) skewX(-24deg);
+    opacity: 0;
+  }
+  35% {
+    opacity: 0.85;
   }
   100% {
-    transform: translateX(300%) skewX(-22deg);
+    transform: translateX(280%) skewX(-24deg);
+    opacity: 0;
   }
 }
 
-.animate-foliar-drop-in {
-  animation: foliarDropIn 0.65s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+.animate-foliar-3d-orbit {
+  animation: foliar3dOrbit 1.15s cubic-bezier(0.22, 1, 0.36, 1) forwards;
 }
 
-.animate-foliar-sheen {
-  transform: translateX(-140%) skewX(-22deg);
-  animation: foliarSheen 1.05s ease-in-out 0.2s 1 forwards;
+.animate-foliar-3d-sheen {
+  transform: translateX(-150%) skewX(-24deg);
+  animation: foliar3dSheen 1.15s ease-in-out 0.15s 1 forwards;
 }
 
 @media print {
