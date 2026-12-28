@@ -1,0 +1,8 @@
+{
+  "name": "Remix Foliar-System",
+  "description": "Imported from GitHub: foliarframes/Foliar-System",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
