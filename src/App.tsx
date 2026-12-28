@@ -8,6 +8,7 @@ import { WifiOff } from 'lucide-react';
 import { AddExpenseSheet } from './components/AddExpenseSheet';
 import { AnalyticsView } from './components/AnalyticsView';
 import { ErrorBoundary } from './components/ErrorBoundary';
+import { FoliarLogoLoader } from './components/FoliarLogoLoader';
 import { Header } from './components/Header';
 import { HomeView } from './components/HomeView';
 import { JanuaryPlanView } from './components/JanuaryPlanView';
@@ -437,6 +438,7 @@ function FoliarApp() {
 export default function App() {
   return (
     <ErrorBoundary>
+      <FoliarLogoLoader logoSrc="/assets/aistudio/image_93b29238.png" />
       <FoliarApp />
     </ErrorBoundary>
   );
