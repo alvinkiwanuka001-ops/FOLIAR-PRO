@@ -44,6 +44,22 @@ service cloud.firestore {
       return d in ['kampala', 'pickup', 'upcountry'];
     }
 
+    function isValidProductionStage(st) {
+      return st in ['mockup', 'printing', 'framing', 'out_for_delivery', 'delivered'];
+    }
+
+    function isValidFinish(f) {
+      return f in ['frame', 'gallery', 'rolled'];
+    }
+
+    function isValidVenueType(v) {
+      return v in ['cafe', 'salon', 'airbnb', 'office'];
+    }
+
+    function isValidLeadStage(ls) {
+      return ls in ['pitched', 'mockup', 'proposal', 'closed'];
+    }
+
     function isValidExpenseCategory(c) {
       return c in [
         'Wood & Frames',
@@ -58,6 +74,20 @@ service cloud.firestore {
 
     function isValidNumber(n, maxVal) {
       return (n is int || n is float) && n >= 0 && n <= maxVal;
+    }
+
+    function isValidSignedNumber(n, minVal, maxVal) {
+      return (n is int || n is float) && n >= minVal && n <= maxVal;
+    }
+
+    function isValidPieceCostsMap(costs) {
+      return costs is map
+      && costs.keys().hasOnly(['canvas', 'frame', 'nails', 'delivery', 'other'])
+      && (!('canvas' in costs) || isValidNumber(costs.canvas, 100000000))
+      && (!('frame' in costs) || isValidNumber(costs.frame, 100000000))
+      && (!('nails' in costs) || isValidNumber(costs.nails, 100000000))
+      && (!('delivery' in costs) || isValidNumber(costs.delivery, 100000000))
+      && (!('other' in costs) || isValidNumber(costs.other, 100000000));
     }
 
     // ---- Entity Validation Blueprints (no existing()/diff() inside!) ----
@@ -155,6 +185,12 @@ service cloud.firestore {
         'fulfillmentStatus',
         'notes',
         'dueDate',
+        'pieceCosts',
+        'deliveredAt',
+        'depositPaidUgx',
+        'hasPhotoReview',
+        'stage',
+        'finish',
         'serverCreatedAt',
         'serverUpdatedAt'
       ])
@@ -178,6 +214,12 @@ service cloud.firestore {
       && isValidFulfillmentStatus(data.fulfillmentStatus)
       && data.notes is string && data.notes.size() <= 1000
       && data.dueDate is string && data.dueDate.size() <= 20
+      && (!('pieceCosts' in data) || isValidPieceCostsMap(data.pieceCosts))
+      && (!('deliveredAt' in data) || (data.deliveredAt is string && data.deliveredAt.size() <= 40))
+      && (!('depositPaidUgx' in data) || isValidNumber(data.depositPaidUgx, 1000000000))
+      && (!('hasPhotoReview' in data) || data.hasPhotoReview is bool)
+      && (!('stage' in data) || isValidProductionStage(data.stage))
+      && (!('finish' in data) || isValidFinish(data.finish))
       && data.serverCreatedAt is timestamp
       && data.serverUpdatedAt is timestamp;
     }
@@ -217,6 +259,140 @@ service cloud.firestore {
       && isValidNumber(data.amount, 1000000000)
       && isValidPaymentMethod(data.method)
       && data.vendor is string && data.vendor.size() <= 140
+      && data.serverCreatedAt is timestamp
+      && data.serverUpdatedAt is timestamp;
+    }
+
+    function isValidB2BLead(data, userId, leadId) {
+      return data.keys().hasAll([
+        'id',
+        'ownerId',
+        'name',
+        'venueType',
+        'contact',
+        'dealValueUgx',
+        'stage',
+        'note',
+        'serverCreatedAt',
+        'serverUpdatedAt'
+      ])
+      && data.keys().hasOnly([
+        'id',
+        'ownerId',
+        'name',
+        'venueType',
+        'contact',
+        'dealValueUgx',
+        'stage',
+        'note',
+        'convertedOrderId',
+        'serverCreatedAt',
+        'serverUpdatedAt'
+      ])
+      && data.id == leadId
+      && isValidId(data.id)
+      && data.ownerId == request.auth.uid
+      && data.ownerId == userId
+      && data.name is string && data.name.size() >= 1 && data.name.size() <= 140
+      && isValidVenueType(data.venueType)
+      && data.contact is string && data.contact.size() <= 140
+      && isValidNumber(data.dealValueUgx, 1000000000)
+      && isValidLeadStage(data.stage)
+      && data.note is string && data.note.size() <= 500
+      && (!('convertedOrderId' in data) || (data.convertedOrderId is string && data.convertedOrderId.size() <= 128))
+      && data.serverCreatedAt is timestamp
+      && data.serverUpdatedAt is timestamp;
+    }
+
+    function isValidFridaySnapshot(data, userId, snapshotId) {
+      return data.keys().hasAll([
+        'id',
+        'ownerId',
+        'date',
+        'revenueUgx',
+        'outflowsUgx',
+        'netMoneyUgx',
+        'marginPct',
+        'deliveredOrders',
+        'setsCount',
+        'b2bDeals',
+        'topSize',
+        'videosPosted',
+        'note',
+        'serverCreatedAt',
+        'serverUpdatedAt'
+      ])
+      && data.keys().hasOnly([
+        'id',
+        'ownerId',
+        'date',
+        'revenueUgx',
+        'outflowsUgx',
+        'netMoneyUgx',
+        'marginPct',
+        'deliveredOrders',
+        'setsCount',
+        'b2bDeals',
+        'topSize',
+        'videosPosted',
+        'note',
+        'serverCreatedAt',
+        'serverUpdatedAt'
+      ])
+      && data.id == snapshotId
+      && isValidId(data.id)
+      && data.ownerId == request.auth.uid
+      && data.ownerId == userId
+      && data.date is string && data.date.size() >= 1 && data.date.size() <= 40
+      && isValidNumber(data.revenueUgx, 10000000000)
+      && isValidNumber(data.outflowsUgx, 10000000000)
+      && isValidSignedNumber(data.netMoneyUgx, -10000000000, 10000000000)
+      && isValidSignedNumber(data.marginPct, -1000, 1000)
+      && isValidNumber(data.deliveredOrders, 100000)
+      && isValidNumber(data.setsCount, 100000)
+      && isValidNumber(data.b2bDeals, 100000)
+      && data.topSize is string && data.topSize.size() <= 120
+      && isValidNumber(data.videosPosted, 100000)
+      && data.note is string && data.note.size() <= 600
+      && data.serverCreatedAt is timestamp
+      && data.serverUpdatedAt is timestamp;
+    }
+
+    function isValidPlannerState(data, userId) {
+      return data.keys().hasAll([
+        'ownerId',
+        'manualOffsets',
+        'extraManualValues',
+        'orderMeta',
+        'doneWeeks',
+        'weekNotes',
+        'shiftHandoverNote',
+        'shiftHandoverUpdatedAt',
+        'serverCreatedAt',
+        'serverUpdatedAt'
+      ])
+      && data.keys().hasOnly([
+        'ownerId',
+        'manualOffsets',
+        'extraManualValues',
+        'orderMeta',
+        'doneWeeks',
+        'weekNotes',
+        'shiftHandoverNote',
+        'shiftHandoverUpdatedAt',
+        'serverCreatedAt',
+        'serverUpdatedAt'
+      ])
+      && data.ownerId == request.auth.uid
+      && data.ownerId == userId
+      && isValidId(data.ownerId)
+      && data.manualOffsets is map && data.manualOffsets.size() <= 30
+      && data.extraManualValues is map && data.extraManualValues.size() <= 30
+      && data.orderMeta is map && data.orderMeta.size() <= 500
+      && data.doneWeeks is map && data.doneWeeks.size() <= 40
+      && data.weekNotes is map && data.weekNotes.size() <= 40
+      && data.shiftHandoverNote is string && data.shiftHandoverNote.size() <= 1000
+      && data.shiftHandoverUpdatedAt is string && data.shiftHandoverUpdatedAt.size() <= 40
       && data.serverCreatedAt is timestamp
       && data.serverUpdatedAt is timestamp;
     }
@@ -272,8 +448,9 @@ service cloud.firestore {
           && incoming().serverCreatedAt == existing().serverCreatedAt
           && incoming().serverUpdatedAt == request.time
           && (
-            incoming().diff(existing()).affectedKeys().hasOnly(['fulfillmentStatus', 'serverUpdatedAt'])
-            || incoming().diff(existing()).affectedKeys().hasOnly(['payments', 'serverUpdatedAt'])
+            incoming().diff(existing()).affectedKeys().hasOnly(['fulfillmentStatus', 'stage', 'deliveredAt', 'serverUpdatedAt'])
+            || incoming().diff(existing()).affectedKeys().hasOnly(['payments', 'depositPaidUgx', 'serverUpdatedAt'])
+            || incoming().diff(existing()).affectedKeys().hasOnly(['pieceCosts', 'serverUpdatedAt'])
             || incoming().diff(existing()).affectedKeys().hasOnly([
               'orderNumber',
               'createdAt',
@@ -291,6 +468,12 @@ service cloud.firestore {
               'fulfillmentStatus',
               'notes',
               'dueDate',
+              'pieceCosts',
+              'deliveredAt',
+              'depositPaidUgx',
+              'hasPhotoReview',
+              'stage',
+              'finish',
               'serverUpdatedAt'
             ])
           );
@@ -302,7 +485,7 @@ service cloud.firestore {
           && existing().ownerId == request.auth.uid;
       }
 
-      // ---- Expenses Subcollection ----
+      // ---- Legacy Expenses Subcollection (kept for existing records) ----
       match /expenses/{expenseId} {
         allow get: if isVerifiedUser()
           && isValidId(userId)
@@ -345,6 +528,189 @@ service cloud.firestore {
         allow delete: if isVerifiedUser()
           && isValidId(userId)
           && isValidId(expenseId)
+          && isOwner(userId)
+          && existing().ownerId == request.auth.uid;
+      }
+
+      // ---- Overhead Expenses Subcollection ----
+      match /overheadExpenses/{expenseId} {
+        allow get: if isVerifiedUser()
+          && isValidId(userId)
+          && isValidId(expenseId)
+          && isOwner(userId)
+          && existing().ownerId == request.auth.uid;
+
+        allow list: if isVerifiedUser()
+          && isOwner(userId)
+          && resource.data.ownerId == request.auth.uid;
+
+        allow create: if isVerifiedUser()
+          && isValidId(userId)
+          && isValidId(expenseId)
+          && isOwner(userId)
+          && isValidExpense(incoming(), userId, expenseId)
+          && incoming().serverCreatedAt == request.time
+          && incoming().serverUpdatedAt == request.time
+          && exists(/databases/$(database)/documents/users/$(userId));
+
+        allow update: if isVerifiedUser()
+          && isValidId(userId)
+          && isValidId(expenseId)
+          && isOwner(userId)
+          && isValidExpense(incoming(), userId, expenseId)
+          && incoming().id == existing().id
+          && incoming().ownerId == existing().ownerId
+          && incoming().serverCreatedAt == existing().serverCreatedAt
+          && incoming().serverUpdatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'date',
+            'category',
+            'description',
+            'amount',
+            'method',
+            'vendor',
+            'serverUpdatedAt'
+          ]);
+
+        allow delete: if isVerifiedUser()
+          && isValidId(userId)
+          && isValidId(expenseId)
+          && isOwner(userId)
+          && existing().ownerId == request.auth.uid;
+      }
+
+      // ---- B2B Leads Subcollection ----
+      match /b2bLeads/{leadId} {
+        allow get: if isVerifiedUser()
+          && isValidId(userId)
+          && isValidId(leadId)
+          && isOwner(userId)
+          && existing().ownerId == request.auth.uid;
+
+        allow list: if isVerifiedUser()
+          && isOwner(userId)
+          && resource.data.ownerId == request.auth.uid;
+
+        allow create: if isVerifiedUser()
+          && isValidId(userId)
+          && isValidId(leadId)
+          && isOwner(userId)
+          && isValidB2BLead(incoming(), userId, leadId)
+          && incoming().serverCreatedAt == request.time
+          && incoming().serverUpdatedAt == request.time
+          && exists(/databases/$(database)/documents/users/$(userId));
+
+        allow update: if isVerifiedUser()
+          && isValidId(userId)
+          && isValidId(leadId)
+          && isOwner(userId)
+          && isValidB2BLead(incoming(), userId, leadId)
+          && incoming().id == existing().id
+          && incoming().ownerId == existing().ownerId
+          && incoming().serverCreatedAt == existing().serverCreatedAt
+          && incoming().serverUpdatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'name',
+            'venueType',
+            'contact',
+            'dealValueUgx',
+            'stage',
+            'note',
+            'convertedOrderId',
+            'serverUpdatedAt'
+          ]);
+
+        allow delete: if isVerifiedUser()
+          && isValidId(userId)
+          && isValidId(leadId)
+          && isOwner(userId)
+          && existing().ownerId == request.auth.uid;
+      }
+
+      // ---- Friday Snapshots Subcollection ----
+      match /fridaySnapshots/{snapshotId} {
+        allow get: if isVerifiedUser()
+          && isValidId(userId)
+          && isValidId(snapshotId)
+          && isOwner(userId)
+          && existing().ownerId == request.auth.uid;
+
+        allow list: if isVerifiedUser()
+          && isOwner(userId)
+          && resource.data.ownerId == request.auth.uid;
+
+        allow create: if isVerifiedUser()
+          && isValidId(userId)
+          && isValidId(snapshotId)
+          && isOwner(userId)
+          && isValidFridaySnapshot(incoming(), userId, snapshotId)
+          && incoming().serverCreatedAt == request.time
+          && incoming().serverUpdatedAt == request.time
+          && exists(/databases/$(database)/documents/users/$(userId));
+
+        allow update: if isVerifiedUser()
+          && isValidId(userId)
+          && isValidId(snapshotId)
+          && isOwner(userId)
+          && isValidFridaySnapshot(incoming(), userId, snapshotId)
+          && incoming().id == existing().id
+          && incoming().ownerId == existing().ownerId
+          && incoming().serverCreatedAt == existing().serverCreatedAt
+          && incoming().serverUpdatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'note',
+            'videosPosted',
+            'serverUpdatedAt'
+          ]);
+
+        allow delete: if isVerifiedUser()
+          && isValidId(userId)
+          && isValidId(snapshotId)
+          && isOwner(userId)
+          && existing().ownerId == request.auth.uid;
+      }
+
+      // ---- Planner State Subcollection ----
+      match /plannerState/{stateId} {
+        allow get: if isVerifiedUser()
+          && isValidId(userId)
+          && isValidId(stateId)
+          && isOwner(userId)
+          && resource.data.ownerId == request.auth.uid;
+
+        allow list: if false;
+
+        allow create: if isVerifiedUser()
+          && isValidId(userId)
+          && isValidId(stateId)
+          && isOwner(userId)
+          && isValidPlannerState(incoming(), userId)
+          && incoming().serverCreatedAt == request.time
+          && incoming().serverUpdatedAt == request.time
+          && exists(/databases/$(database)/documents/users/$(userId));
+
+        allow update: if isVerifiedUser()
+          && isValidId(userId)
+          && isValidId(stateId)
+          && isOwner(userId)
+          && isValidPlannerState(incoming(), userId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().serverCreatedAt == existing().serverCreatedAt
+          && incoming().serverUpdatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'manualOffsets',
+            'extraManualValues',
+            'orderMeta',
+            'doneWeeks',
+            'weekNotes',
+            'shiftHandoverNote',
+            'shiftHandoverUpdatedAt',
+            'serverUpdatedAt'
+          ]);
+
+        allow delete: if isVerifiedUser()
+          && isValidId(userId)
+          && isValidId(stateId)
           && isOwner(userId)
           && existing().ownerId == request.auth.uid;
       }

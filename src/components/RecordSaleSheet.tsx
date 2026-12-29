@@ -13,6 +13,7 @@ import {
   OrderItem,
   OrientationOption,
   PaymentMethod,
+  PieceCosts,
 } from '../types/foliar';
 import {
   createId,
@@ -21,6 +22,8 @@ import {
   matchCatalogSizeByDimensions,
   todayDateInputValue,
 } from '../utils/format';
+import { normalizePieceCosts, sumPieceCosts } from '../utils/foliarLedgerSync';
+import { OrderCostEditor } from './OrderCostEditor';
 
 interface RecordSaleSheetProps {
   existingOrders: Order[];
@@ -69,6 +72,19 @@ export function RecordSaleSheet({
   );
   const [dueDate, setDueDate] = useState(initialOrder?.dueDate ?? '');
   const [notes, setNotes] = useState(initialOrder?.notes ?? '');
+  const [depositEditInput, setDepositEditInput] = useState(() => {
+    if (!initialOrder) return '';
+    const existingSum = initialOrder.payments.reduce((sum, p) => sum + (Number(p.amount) || 0), 0);
+    const val =
+      typeof initialOrder.depositPaidUgx === 'number'
+        ? Math.max(initialOrder.depositPaidUgx, existingSum)
+        : existingSum;
+    return val > 0 ? String(val) : '';
+  });
+  const [hasPhotoReview, setHasPhotoReview] = useState(Boolean(initialOrder?.hasPhotoReview));
+  const [pieceCosts, setPieceCosts] = useState<PieceCosts>(() =>
+    normalizePieceCosts(initialOrder?.pieceCosts)
+  );
   const [error, setError] = useState('');
 
   const parsedW = Number(widthInput);
@@ -164,7 +180,7 @@ export function RecordSaleSheet({
     ? initialOrder.payments.reduce((sum, p) => sum + (Number(p.amount) || 0), 0)
     : 0;
   const paidAmount = isEditing
-    ? existingPaid
+    ? Math.max(0, Math.round(Number(depositEditInput) || 0), existingPaid)
     : Math.max(0, Math.round(Number(paidInput) || 0));
   const balanceDue = Math.max(0, grandTotal - paidAmount);
 
@@ -214,6 +230,10 @@ export function RecordSaleSheet({
       fulfillmentStatus: initialOrder?.fulfillmentStatus ?? 'Pending',
       notes: notes.trim() || undefined,
       dueDate: dueDate.trim() || undefined,
+      pieceCosts: sumPieceCosts(pieceCosts) > 0 || initialOrder?.pieceCosts ? pieceCosts : undefined,
+      deliveredAt: initialOrder?.deliveredAt,
+      depositPaidUgx: paidAmount,
+      hasPhotoReview,
     };
 
     onSaveOrder(order, isEditing);
@@ -565,12 +585,71 @@ export function RecordSaleSheet({
               </div>
             )}
 
+            {isEditing && (
+              <div>
+                <div className="flex items-center justify-between mb-1">
+                  <label htmlFor="sale-deposit-edit" className="text-xs font-medium text-[#5C606C]">
+                    Deposit paid (UGX)
+                  </label>
+                  {grandTotal > 0 && (
+                    <span className="inline-flex items-center gap-2 text-[11px] font-semibold">
+                      <button
+                        type="button"
+                        onClick={() => setDepositEditInput(String(Math.round(grandTotal / 2)))}
+                        className="text-[#6B707D] hover:text-[#111114] cursor-pointer"
+                      >
+                        50%
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setDepositEditInput(String(grandTotal))}
+                        className="text-[#111114] underline hover:opacity-70 cursor-pointer"
+                      >
+                        Full
+                      </button>
+                    </span>
+                  )}
+                </div>
+                <input
+                  id="sale-deposit-edit"
+                  type="number"
+                  min={0}
+                  inputMode="numeric"
+                  value={depositEditInput}
+                  onChange={(e) => setDepositEditInput(e.target.value)}
+                  placeholder="0 (unpaid)"
+                  className="w-full px-3.5 py-2.5 rounded-2xl bg-[#F3F4F8] border border-black/[0.06] text-sm font-mono tabular-nums text-[#111114] placeholder:text-[#989CA8] focus:outline-none focus:ring-2 focus:ring-[#111114]"
+                />
+              </div>
+            )}
+
             <input
               type="text"
               value={notes}
               onChange={(e) => setNotes(e.target.value)}
               placeholder="Artwork or delivery note (optional)"
               className="w-full px-4 py-2.5 rounded-2xl bg-[#F3F4F8] border border-black/[0.06] text-xs text-[#111114] placeholder:text-[#989CA8] focus:outline-none focus:ring-2 focus:ring-[#111114]"
+            />
+
+            <label className="flex items-center justify-between gap-3 rounded-2xl border border-black/[0.08] bg-[#FAFAFA] px-3.5 py-3 cursor-pointer">
+              <div className="min-w-0">
+                <div className="text-xs font-semibold text-[#0A0A0A]">Photo review received</div>
+                <div className="text-[11px] text-[#5A5A5A]">
+                  Counts toward January Plan proof goal once delivered
+                </div>
+              </div>
+              <input
+                type="checkbox"
+                checked={hasPhotoReview}
+                onChange={(e) => setHasPhotoReview(e.target.checked)}
+                className="h-5 w-5 accent-[#0A0A0A] rounded cursor-pointer shrink-0"
+              />
+            </label>
+
+            <OrderCostEditor
+              saleUgx={grandTotal}
+              value={pieceCosts}
+              onChange={setPieceCosts}
             />
           </div>
 

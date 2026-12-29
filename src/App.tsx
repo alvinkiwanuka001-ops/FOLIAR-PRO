@@ -24,17 +24,35 @@ import {
   FulfillmentStatus,
   Order,
   PaymentEntry,
+  PieceCosts,
   TabId,
 } from './types/foliar';
 import {
+  createId,
   exportExpensesToCsv,
   exportOrdersToCsv,
+  generateOrderNumber,
   getOrderMetrics,
 } from './utils/format';
+import {
+  B2BLead,
+  FridaySnapshot,
+  mapStageToFulfillmentStatus,
+  ProductionStage,
+} from './utils/foliarOpsSuite';
+import { PlannerStatePayload } from './lib/firebase';
 
 function FoliarApp() {
   const [orders, setOrders] = useLocalStorage<Order[]>('foliar_orders_v1', []);
   const [expenses, setExpenses] = useLocalStorage<Expense[]>('foliar_expenses_v1', []);
+  const [b2bLeads, setB2BLeads] = useLocalStorage<B2BLead[]>('foliar_b2b_leads_v1', []);
+  const [fridaySnapshots, setFridaySnapshots] = useLocalStorage<FridaySnapshot[]>(
+    'foliar_friday_snapshots_v1',
+    []
+  );
+  const [remotePlannerState, setRemotePlannerState] = useState<PlannerStatePayload | null>(null);
+  const [handoverNote, setHandoverNote] = useState<string | undefined>(undefined);
+  const [handoverUpdatedAt, setHandoverUpdatedAt] = useState<string | undefined>(undefined);
 
   const [activeTab, setActiveTab] = useState<TabId>(() => {
     if (typeof window !== 'undefined' && window.location.hash === '#january-plan') {
@@ -58,7 +76,22 @@ function FoliarApp() {
 
   const handleRemoteOrders = useCallback(
     (remote: Order[]) => {
-      setOrders(remote);
+      setOrders((prev) => {
+        const localById = new Map(prev.map((o) => [o.id, o]));
+        return remote.map((r) => {
+          const local = localById.get(r.id);
+          if (!local) return r;
+          return {
+            ...r,
+            pieceCosts: r.pieceCosts ?? local.pieceCosts,
+            deliveredAt: r.deliveredAt ?? local.deliveredAt,
+            depositPaidUgx: r.depositPaidUgx ?? local.depositPaidUgx,
+            hasPhotoReview: r.hasPhotoReview ?? local.hasPhotoReview,
+            stage: r.stage ?? local.stage,
+            finish: r.finish ?? local.finish,
+          };
+        });
+      });
     },
     [setOrders]
   );
@@ -70,22 +103,54 @@ function FoliarApp() {
     [setExpenses]
   );
 
+  const handleRemoteB2BLeads = useCallback(
+    (remote: B2BLead[]) => {
+      setB2BLeads(remote);
+    },
+    [setB2BLeads]
+  );
+
+  const handleRemoteFridaySnapshots = useCallback(
+    (remote: FridaySnapshot[]) => {
+      setFridaySnapshots(remote);
+    },
+    [setFridaySnapshots]
+  );
+
+  const handleRemotePlannerState = useCallback((remote: PlannerStatePayload | null) => {
+    setRemotePlannerState(remote);
+    if (remote) {
+      setHandoverNote(remote.shiftHandoverNote);
+      setHandoverUpdatedAt(remote.shiftHandoverUpdatedAt);
+    }
+  }, []);
+
   const {
     user,
+    syncStatus,
     signingIn,
     signInWithGoogle,
     signOutUser,
     upsertOrderCloud,
     updateOrderStatusCloud,
+    updateOrderPieceCostsCloud,
     updateOrderPaymentsCloud,
     deleteOrderCloud,
     upsertExpenseCloud,
     deleteExpenseCloud,
+    upsertB2BLeadCloud,
+    deleteB2BLeadCloud,
+    saveFridaySnapshotCloud,
+    deleteFridaySnapshotCloud,
+    savePlannerStateCloud,
     bulkUploadToCloud,
     clearAllCloud,
   } = useCloudSync({
     onRemoteOrders: handleRemoteOrders,
     onRemoteExpenses: handleRemoteExpenses,
+    onRemoteB2BLeads: handleRemoteB2BLeads,
+    onRemoteFridaySnapshots: handleRemoteFridaySnapshots,
+    onRemotePlannerState: handleRemotePlannerState,
     onToast: showToast,
   });
 
@@ -134,24 +199,32 @@ function FoliarApp() {
   const pendingBalanceCount = orders.filter((o) => getOrderMetrics(o).balanceDue > 0).length;
 
   const handleSaveOrder = (order: Order, isEdit: boolean) => {
+    const normalizedOrder: Order = {
+      ...order,
+      deliveredAt:
+        order.fulfillmentStatus === 'Delivered'
+          ? order.deliveredAt || new Date().toISOString().slice(0, 10)
+          : undefined,
+    };
+
     if (isEdit) {
-      setOrders((prev) => prev.map((o) => (o.id === order.id ? order : o)));
+      setOrders((prev) => prev.map((o) => (o.id === normalizedOrder.id ? normalizedOrder : o)));
       setSaleSheetOpen(false);
       setEditingOrder(null);
-      setSelectedOrderId(order.id);
+      setSelectedOrderId(normalizedOrder.id);
       setSelectedOrderTab('manage');
-      showToast(`Updated ${order.orderNumber}`);
+      showToast(`Updated ${normalizedOrder.orderNumber}`);
     } else {
-      setOrders((prev) => [order, ...prev]);
+      setOrders((prev) => [normalizedOrder, ...prev]);
       setSaleSheetOpen(false);
       setEditingOrder(null);
       setSelectedOrderTab('receipt');
-      setSelectedOrderId(order.id);
+      setSelectedOrderId(normalizedOrder.id);
       setActiveTab('orders');
-      showToast(`Saved ${order.orderNumber} for ${order.customerName}`);
+      showToast(`Saved ${normalizedOrder.orderNumber} for ${normalizedOrder.customerName}`);
     }
     if (user) {
-      void upsertOrderCloud(order, isEdit);
+      void upsertOrderCloud(normalizedOrder, isEdit);
     }
   };
 
@@ -162,12 +235,181 @@ function FoliarApp() {
   };
 
   const handleUpdateOrderStatus = (orderId: string, status: FulfillmentStatus) => {
+    const today = new Date().toISOString().slice(0, 10);
     setOrders((prev) =>
-      prev.map((o) => (o.id === orderId ? { ...o, fulfillmentStatus: status } : o))
+      prev.map((o) =>
+        o.id === orderId
+          ? {
+              ...o,
+              fulfillmentStatus: status,
+              stage:
+                status === 'Delivered'
+                  ? 'delivered'
+                  : status === 'Ready'
+                  ? 'out_for_delivery'
+                  : status === 'In Production'
+                  ? o.stage === 'printing' || o.stage === 'framing'
+                    ? o.stage
+                    : 'framing'
+                  : 'mockup',
+              deliveredAt: status === 'Delivered' ? o.deliveredAt || today : undefined,
+            }
+          : o
+      )
     );
-    showToast(`Status updated to ${status}`);
+    showToast(
+      status === 'Delivered'
+        ? `Delivered (${today}) — counted in January Plan`
+        : `Status updated to ${status}`
+    );
     if (user) {
-      void updateOrderStatusCloud(orderId, status);
+      const nextStage: ProductionStage =
+        status === 'Delivered'
+          ? 'delivered'
+          : status === 'Ready'
+          ? 'out_for_delivery'
+          : status === 'In Production'
+          ? 'framing'
+          : 'mockup';
+      void updateOrderStatusCloud(
+        orderId,
+        status,
+        nextStage,
+        status === 'Delivered' ? today : ''
+      );
+    }
+  };
+
+  const handleUpdateOrderStage = (orderId: string, stage: ProductionStage) => {
+    const mappedStatus = mapStageToFulfillmentStatus(stage);
+    const today = new Date().toISOString().slice(0, 10);
+    setOrders((prev) =>
+      prev.map((o) =>
+        o.id === orderId
+          ? {
+              ...o,
+              stage,
+              fulfillmentStatus: mappedStatus,
+              deliveredAt: stage === 'delivered' ? o.deliveredAt || today : undefined,
+            }
+          : o
+      )
+    );
+    showToast(
+      stage === 'delivered'
+        ? `Delivered (${today}) — counted in January Plan`
+        : `Stage updated to ${stage.replace(/_/g, ' ')}`
+    );
+    if (user) {
+      void updateOrderStatusCloud(
+        orderId,
+        mappedStatus,
+        stage,
+        stage === 'delivered' ? today : ''
+      );
+    }
+  };
+
+  const handleConvertLeadToOrder = (lead: B2BLead): string => {
+    const orderId = createId('ord');
+    const nowIso = new Date().toISOString();
+    const total = Math.max(0, Math.round(Number(lead.dealValueUgx || 0)));
+    const newOrder: Order = {
+      id: orderId,
+      orderNumber: generateOrderNumber(orders),
+      createdAt: nowIso,
+      customerName: lead.name,
+      customerPhone: lead.contact || '',
+      customerLocation: 'Kampala',
+      items: [
+        {
+          id: createId('item'),
+          label: `B2B ${lead.venueType.toUpperCase()} Canvas Package`,
+          widthCm: 60,
+          heightCm: 80,
+          orientation: 'Landscape',
+          category: 'Custom',
+          unitPrice: total,
+          quantity: 1,
+          isCustom: true,
+          artworkNote: lead.note || `Converted from B2B lead (${lead.venueType})`,
+        },
+      ],
+      subtotal: total,
+      discount: 0,
+      deliveryMode: 'kampala',
+      deliveryFee: 0,
+      freeDeliveryApplied: true,
+      total,
+      payments: [],
+      fulfillmentStatus: 'Pending',
+      stage: 'mockup',
+      finish: 'frame',
+      notes: `B2B ${lead.venueType} deal${lead.note ? ` · ${lead.note}` : ''}`,
+    };
+
+    setOrders((prev) => [newOrder, ...prev]);
+    if (user) {
+      void upsertOrderCloud(newOrder, false);
+    }
+    showToast(`Converted ${lead.name} to B2B order ${newOrder.orderNumber}`);
+    return orderId;
+  };
+
+  const handleUpdateOrderCosts = (orderId: string, pieceCosts: PieceCosts) => {
+    setOrders((prev) =>
+      prev.map((o) => (o.id === orderId ? { ...o, pieceCosts } : o))
+    );
+    if (user) {
+      void updateOrderPieceCostsCloud(orderId, pieceCosts);
+    }
+  };
+
+  const handleUpsertLead = (lead: B2BLead) => {
+    setB2BLeads((prev) => {
+      const exists = prev.some((l) => l.id === lead.id);
+      return exists ? prev.map((l) => (l.id === lead.id ? lead : l)) : [lead, ...prev];
+    });
+    if (user) {
+      void upsertB2BLeadCloud(lead);
+    }
+  };
+
+  const handleDeleteLead = (leadId: string) => {
+    setB2BLeads((prev) => prev.filter((l) => l.id !== leadId));
+    if (user) {
+      void deleteB2BLeadCloud(leadId);
+    }
+  };
+
+  const handleSaveSnapshot = (snapshot: FridaySnapshot) => {
+    setFridaySnapshots((prev) => [snapshot, ...prev]);
+    if (user) {
+      void saveFridaySnapshotCloud(snapshot);
+    }
+  };
+
+  const handleDeleteSnapshot = (snapshotId: string) => {
+    setFridaySnapshots((prev) => prev.filter((s) => s.id !== snapshotId));
+    if (user) {
+      void deleteFridaySnapshotCloud(snapshotId);
+    }
+  };
+
+  const handleHandoverChange = (note: string, updatedAt: string) => {
+    setHandoverNote(note);
+    setHandoverUpdatedAt(updatedAt);
+    savePlannerStateCloud({
+      shiftHandoverNote: note,
+      shiftHandoverUpdatedAt: updatedAt,
+    }, 1200);
+  };
+
+  const handleSyncBadgeClick = () => {
+    if (!user) {
+      void signInWithGoogle();
+    } else {
+      handleTabChange('analytics');
     }
   };
 
@@ -322,6 +564,8 @@ function FoliarApp() {
           activeTab={activeTab}
           onTabChange={(tab) => handleTabChange(tab)}
           pendingBalanceCount={pendingBalanceCount}
+          syncStatus={syncStatus}
+          onSyncBadgeClick={handleSyncBadgeClick}
         />
 
         <main className="flex-1 mx-auto w-full max-w-[1120px] px-4 md:px-6 lg:px-8 pb-28 md:pb-12 pt-3 md:pt-6">
@@ -339,6 +583,9 @@ function FoliarApp() {
               }}
               onNavigate={handleTabChange}
               onSelectOrder={openOrder}
+              handoverNote={handoverNote}
+              handoverUpdatedAt={handoverUpdatedAt}
+              onHandoverChange={handleHandoverChange}
             />
           )}
 
@@ -375,8 +622,54 @@ function FoliarApp() {
             />
           )}
 
-          {activeTab === 'january-plan' && <JanuaryPlanView onNotify={showToast} />}
+          {activeTab === 'january-plan' && (
+            <JanuaryPlanView
+              orders={orders}
+              expenses={expenses}
+              onAddExpense={(expense) => handleSaveExpense(expense, false)}
+              onUpdateOrderStage={handleUpdateOrderStage}
+              onConvertLeadToOrder={handleConvertLeadToOrder}
+              b2bLeads={b2bLeads}
+              fridaySnapshots={fridaySnapshots}
+              remotePlannerState={remotePlannerState}
+              onUpsertLead={handleUpsertLead}
+              onDeleteLead={handleDeleteLead}
+              onSaveSnapshot={handleSaveSnapshot}
+              onDeleteSnapshot={handleDeleteSnapshot}
+              onSavePlannerState={savePlannerStateCloud}
+              onNotify={showToast}
+            />
+          )}
         </main>
+
+        <footer className="hidden md:flex items-center justify-center py-4 text-[11px] text-[#6B707A]">
+          <button
+            type="button"
+            onClick={handleSyncBadgeClick}
+            className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full hover:bg-[#F4F5F7] transition-colors cursor-pointer"
+          >
+            <span
+              className={`h-1.5 w-1.5 rounded-full ${
+                syncStatus === 'synced'
+                  ? 'bg-[#16A34A]'
+                  : syncStatus === 'syncing'
+                  ? 'bg-[#D97706]'
+                  : syncStatus === 'offline'
+                  ? 'bg-[#DC2626]'
+                  : 'bg-[#8E939E]'
+              }`}
+            />
+            <span>
+              {syncStatus === 'synced'
+                ? 'Cloud Synced'
+                : syncStatus === 'syncing'
+                ? 'Syncing...'
+                : syncStatus === 'offline'
+                ? 'Offline (saved locally)'
+                : 'Local storage · Sign in to sync'}
+            </span>
+          </button>
+        </footer>
       </div>
 
       <MobileDock
@@ -415,6 +708,8 @@ function FoliarApp() {
           onClose={() => setSelectedOrderId(null)}
           onEditOrder={handleStartEditOrder}
           onUpdateStatus={handleUpdateOrderStatus}
+          onUpdateStage={handleUpdateOrderStage}
+          onUpdatePieceCosts={handleUpdateOrderCosts}
           onAddPayment={handleAddPayment}
           onDeletePayment={handleDeletePayment}
           onDeleteOrder={handleDeleteOrder}

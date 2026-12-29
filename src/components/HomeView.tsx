@@ -21,6 +21,14 @@ import {
   getDueDateInfo,
   getOrderMetrics,
 } from '../utils/format';
+import {
+  mapAppExpenseToLedgerExpense,
+  mapAppOrderToLedgerOrder,
+  OrderLedgerMeta,
+} from '../utils/foliarLedgerSync';
+import { FOLIAR_LEDGER_STORAGE_KEY } from '../hooks/useFoliarLedger';
+import { useFoliarSummary } from '../hooks/useFoliarSummary';
+import { ShiftHandoverBox } from './ShiftHandoverBox';
 
 interface HomeViewProps {
   orders: Order[];
@@ -29,6 +37,9 @@ interface HomeViewProps {
   onOpenExpense: () => void;
   onNavigate: (tab: TabId, ordersFilter?: 'All' | 'Balance Due') => void;
   onSelectOrder: (order: Order, tab?: 'receipt' | 'manage') => void;
+  handoverNote?: string;
+  handoverUpdatedAt?: string;
+  onHandoverChange?: (note: string, updatedAt: string) => void;
 }
 
 function MiniSparkline({ points, muted = false }: { points: number[]; muted?: boolean }) {
@@ -105,15 +116,38 @@ export function HomeView({
   onOpenExpense,
   onNavigate,
   onSelectOrder,
+  handoverNote,
+  handoverUpdatedAt,
+  onHandoverChange,
 }: HomeViewProps) {
   const [hideBalance, setHideBalance] = useState(false);
   const [entryMode, setEntryMode] = useState<'sale' | 'expense'>('sale');
+  const [showExpensesList, setShowExpensesList] = useState(true);
 
-  const totalCollected = orders.reduce(
-    (sum, o) => sum + getOrderMetrics(o).paidAmount,
-    0
+  const ledgerOrderMeta = useMemo<Record<string, OrderLedgerMeta>>(() => {
+    if (typeof window === 'undefined') return {};
+    try {
+      const raw = window.localStorage.getItem(FOLIAR_LEDGER_STORAGE_KEY);
+      if (!raw) return {};
+      const parsed = JSON.parse(raw) as { orderMeta?: Record<string, OrderLedgerMeta> };
+      return parsed?.orderMeta && typeof parsed.orderMeta === 'object' ? parsed.orderMeta : {};
+    } catch {
+      return {};
+    }
+  }, [orders, expenses]);
+
+  const unifiedLedgerOrders = useMemo(
+    () => orders.map((o) => mapAppOrderToLedgerOrder(o, ledgerOrderMeta[o.id])),
+    [orders, ledgerOrderMeta]
   );
-  const totalBooked = orders.reduce((sum, o) => sum + o.total, 0);
+
+  const unifiedLedgerExpenses = useMemo(
+    () => expenses.map(mapAppExpenseToLedgerExpense),
+    [expenses]
+  );
+
+  const { rollup, ledger } = useFoliarSummary(unifiedLedgerOrders, unifiedLedgerExpenses);
+
   const totalBalanceDue = orders.reduce(
     (sum, o) => sum + getOrderMetrics(o).balanceDue,
     0
@@ -121,20 +155,14 @@ export function HomeView({
   const pendingBalanceCount = orders.filter(
     (o) => getOrderMetrics(o).balanceDue > 0
   ).length;
-  const totalExpenses = expenses.reduce((sum, e) => sum + e.amount, 0);
-  const netBalance = totalCollected - totalExpenses;
-  const totalFrames = orders.reduce(
-    (sum, o) => sum + o.items.reduce((s, i) => s + i.quantity, 0),
-    0
-  );
-  const collectionPct =
-    totalBooked > 0 ? Math.round((totalCollected / totalBooked) * 100) : 0;
 
   const { salesSeries, expensesSeries, ordersSeries, framesSeries, recentFeed } = useMemo(() => {
     const paymentEntries = orders.flatMap((o) =>
       o.payments.map((p) => ({ date: p.date, value: p.amount }))
     );
-    const expenseEntries = expenses.map((e) => ({ date: e.date, value: e.amount }));
+    const expenseEntries = ledger.entries
+      .filter((e) => e.realized)
+      .map((e) => ({ date: e.date, value: e.amountUgx }));
     const orderEntries = orders.map((o) => ({ date: o.createdAt, value: 1 }));
     const frameEntries = orders.map((o) => ({
       date: o.createdAt,
@@ -193,7 +221,7 @@ export function HomeView({
       framesSeries: buildDailySeries(frameEntries),
       recentFeed: feed.slice(0, 4),
     };
-  }, [orders, expenses]);
+  }, [orders, expenses, ledger.entries]);
 
   const reminders = useMemo(() => {
     return orders
@@ -238,13 +266,23 @@ export function HomeView({
               )}
             </button>
           </div>
-          <div className="font-display font-extrabold tabular-nums tracking-[-0.03em] text-[40px] sm:text-[50px] leading-[1.06] text-[#0D0D10] mt-1">
-            {displayMoney(netBalance)}
+          <div
+            className={`font-display font-extrabold tabular-nums tracking-[-0.03em] text-[40px] sm:text-[50px] leading-[1.06] mt-1 ${
+              ledger.netMoneyAvailableUgx < 0 ? 'text-[#DC2626]' : 'text-[#0D0D10]'
+            }`}
+          >
+            {displayMoney(ledger.netMoneyAvailableUgx)}
           </div>
           <p className="mt-2 text-xs font-mono tabular-nums text-[#6B707A]">
-            {hideBalance ? '•••• in' : `${formatUGX(totalCollected)} in`}
+            {hideBalance ? '•••• in' : `${formatUGX(ledger.bankedRevenueUgx)} in`}
             <span className="mx-1.5 text-[#C0C4CC]">·</span>
-            {hideBalance ? '•••• out' : `${formatUGX(totalExpenses)} out`}
+            {hideBalance ? '•••• out' : `${formatUGX(ledger.realizedTotalOutflowsUgx)} out`}
+            {!hideBalance && ledger.committedOrderCogsUgx > 0 && (
+              <>
+                <span className="mx-1.5 text-[#C0C4CC]">·</span>
+                <span>{ledger.committedOrderCogsUgx.toLocaleString('en-UG')} pending COGS</span>
+              </>
+            )}
           </p>
         </section>
 
@@ -391,6 +429,12 @@ export function HomeView({
             </div>
           </section>
         )}
+
+        <ShiftHandoverBox
+          externalNote={handoverNote}
+          externalUpdatedAt={handoverUpdatedAt}
+          onSyncChange={onHandoverChange}
+        />
       </div>
 
       {/* Secondary column: 2×2 sparkline KPI tiles + Recent Activity feed */}
@@ -411,10 +455,14 @@ export function HomeView({
             <div className="flex items-end justify-between gap-2">
               <div className="min-w-0">
                 <div className="font-mono tabular-nums font-bold text-lg sm:text-xl text-[#0D0D10] truncate">
-                  {hideBalance ? '••••' : formatUGXCompact(totalCollected)}
+                  {hideBalance ? '••••' : formatUGXCompact(ledger.bankedRevenueUgx)}
                 </div>
-                <div className="text-[11px] text-[#6B707A] mt-0.5 tabular-nums">
-                  {collectionPct}% of booked
+                <div className="text-[11px] text-[#6B707A] mt-0.5 tabular-nums truncate">
+                  {hideBalance
+                    ? '••••'
+                    : ledger.pendingPipelineUgx > 0
+                    ? `${formatUGXCompact(ledger.pendingPipelineUgx)} pending`
+                    : 'All delivered banked'}
                 </div>
               </div>
               <MiniSparkline points={salesSeries} />
@@ -423,20 +471,29 @@ export function HomeView({
 
           <button
             type="button"
-            onClick={() => onNavigate('analytics')}
+            onClick={() => setShowExpensesList((v) => !v)}
+            aria-expanded={showExpensesList}
             className="rounded-[24px] bg-[#F6F6F7] hover:bg-[#ECEEF0] p-4 sm:p-5 text-left transition-colors cursor-pointer flex flex-col justify-between gap-4 min-h-[118px]"
           >
             <div className="flex items-start justify-between gap-2">
               <span className="text-xs font-medium text-[#6B707A]">Expenses</span>
-              <ArrowUpRight className="h-4 w-4 text-[#6B707A] shrink-0" />
+              {ledger.committedOrderCogsUgx > 0 ? (
+                <span className="text-[10px] font-semibold text-[#6B707A] font-mono tabular-nums">
+                  +{hideBalance ? '••' : formatUGXCompact(ledger.committedOrderCogsUgx)}
+                </span>
+              ) : (
+                <ArrowUpRight className="h-4 w-4 text-[#6B707A] shrink-0" />
+              )}
             </div>
             <div className="flex items-end justify-between gap-2">
               <div className="min-w-0">
                 <div className="font-mono tabular-nums font-bold text-lg sm:text-xl text-[#0D0D10] truncate">
-                  {hideBalance ? '••••' : formatUGXCompact(totalExpenses)}
+                  {hideBalance ? '••••' : formatUGXCompact(ledger.realizedTotalOutflowsUgx)}
                 </div>
-                <div className="text-[11px] text-[#6B707A] mt-0.5 tabular-nums">
-                  {expenses.length} {expenses.length === 1 ? 'cost' : 'costs'}
+                <div className="text-[11px] text-[#6B707A] mt-0.5 tabular-nums truncate">
+                  {hideBalance
+                    ? '••••'
+                    : `COGS ${formatUGXCompact(ledger.realizedOrderCogsUgx)} + OH ${formatUGXCompact(ledger.overheadExpensesUgx)}`}
                 </div>
               </div>
               <MiniSparkline points={expensesSeries} muted />
@@ -455,10 +512,10 @@ export function HomeView({
             <div className="flex items-end justify-between gap-2">
               <div className="min-w-0">
                 <div className="font-mono tabular-nums font-bold text-lg sm:text-xl text-[#0D0D10]">
-                  {orders.length}
+                  {rollup.ordersCount}
                 </div>
                 <div className="text-[11px] text-[#6B707A] mt-0.5 tabular-nums">
-                  {pendingBalanceCount} open balance
+                  {rollup.pendingOrdersCount} in progress
                 </div>
               </div>
               <MiniSparkline points={ordersSeries} />
@@ -467,26 +524,94 @@ export function HomeView({
 
           <button
             type="button"
-            onClick={() => onNavigate('analytics')}
+            onClick={() => onNavigate('january-plan')}
             className="rounded-[24px] bg-[#F6F6F7] hover:bg-[#ECEEF0] p-4 sm:p-5 text-left transition-colors cursor-pointer flex flex-col justify-between gap-4 min-h-[118px]"
           >
             <div className="flex items-start justify-between gap-2">
-              <span className="text-xs font-medium text-[#6B707A]">Frames sold</span>
+              <span className="text-xs font-medium text-[#6B707A]">Sets / B2B</span>
               <ArrowUpRight className="h-4 w-4 text-[#6B707A] shrink-0" />
             </div>
             <div className="flex items-end justify-between gap-2">
               <div className="min-w-0">
                 <div className="font-mono tabular-nums font-bold text-lg sm:text-xl text-[#0D0D10]">
-                  {totalFrames}
+                  {rollup.setsCount} / {rollup.b2bDealsCount}
                 </div>
                 <div className="text-[11px] text-[#6B707A] mt-0.5">
-                  Wood-framed pcs
+                  Delivered sets &amp; deals
                 </div>
               </div>
               <MiniSparkline points={framesSeries} muted />
             </div>
           </button>
         </section>
+
+        {/* Compact Home Expenses Breakdown Strip */}
+        {showExpensesList && (
+          <section className="rounded-[24px] border border-black/[0.08] bg-white p-4 sm:p-5 space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="font-display font-bold text-sm sm:text-base text-[#0D0D10]">
+                Expenses breakdown ({ledger.entries.length})
+              </h3>
+              <button
+                type="button"
+                onClick={() => onNavigate('analytics')}
+                className="text-xs font-semibold text-[#6B707A] hover:text-[#0D0D10] transition-colors cursor-pointer whitespace-nowrap"
+              >
+                View all in Analytics →
+              </button>
+            </div>
+
+            {ledger.entries.length === 0 ? (
+              <p className="text-xs text-[#6B707A] py-2">
+                No order build costs or overhead expenses logged yet.
+              </p>
+            ) : (
+              <div className="divide-y divide-black/[0.06] border-t border-black/[0.06]">
+                {ledger.entries.slice(0, 5).map((entry) => {
+                  const linkedOrder = entry.orderId
+                    ? orders.find((o) => o.id === entry.orderId)
+                    : undefined;
+                  return (
+                    <div
+                      key={entry.id}
+                      className={`py-2.5 flex items-center justify-between gap-3 text-xs ${
+                        entry.realized ? 'opacity-100' : 'opacity-70'
+                      }`}
+                    >
+                      <div className="min-w-0">
+                        <div className="font-semibold text-[#0D0D10] truncate">{entry.note}</div>
+                        <div className="text-[11px] text-[#6B707A] font-mono tabular-nums mt-0.5">
+                          {entry.date} ·{' '}
+                          <span className="font-sans">
+                            {entry.origin === 'overhead'
+                              ? 'Overhead'
+                              : entry.realized
+                              ? 'Realized'
+                              : 'Pending COGS'}
+                          </span>
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-2 shrink-0">
+                        <span className="font-mono tabular-nums font-bold text-[#0D0D10]">
+                          {hideBalance ? '••••' : `-${formatUGX(entry.amountUgx)}`}
+                        </span>
+                        {linkedOrder && (
+                          <button
+                            type="button"
+                            onClick={() => onSelectOrder(linkedOrder, 'manage')}
+                            className="min-h-[30px] px-2.5 rounded-full border border-black/[0.14] bg-white hover:bg-[#F4F5F7] text-[10px] font-mono font-semibold text-[#0D0D10] cursor-pointer whitespace-nowrap"
+                          >
+                            {entry.orderNumber || linkedOrder.orderNumber}
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </section>
+        )}
 
         {/* Recent Activity */}
         <section className="pt-2">

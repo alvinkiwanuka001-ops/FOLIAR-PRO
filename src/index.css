@@ -127,18 +127,20 @@
 @media print {
   body {
     background: #FFFFFF !important;
+    color: #000000 !important;
   }
 
-  body * {
+  /* When a receipt ticket modal is open, isolate the ticket */
+  body:has(.foliar-print-ticket) * {
     visibility: hidden;
   }
 
-  .foliar-print-ticket,
-  .foliar-print-ticket * {
+  body:has(.foliar-print-ticket) .foliar-print-ticket,
+  body:has(.foliar-print-ticket) .foliar-print-ticket * {
     visibility: visible;
   }
 
-  .foliar-print-ticket {
+  body:has(.foliar-print-ticket) .foliar-print-ticket {
     position: fixed !important;
     inset: 0 !important;
     z-index: 99999 !important;
@@ -152,4 +154,75 @@
     -webkit-print-color-adjust: exact;
     print-color-adjust: exact;
   }
+
+  /* Standard page print (January Plan recap, snapshots, CRM, Analytics) */
+  body:not(:has(.foliar-print-ticket)) nav,
+  body:not(:has(.foliar-print-ticket)) header,
+  body:not(:has(.foliar-print-ticket)) .sw-pill-bar,
+  body:not(:has(.foliar-print-ticket)) button,
+  body:not(:has(.foliar-print-ticket)) form,
+  body:not(:has(.foliar-print-ticket)) [role="status"] {
+    display: none !important;
+  }
+
+  body:not(:has(.foliar-print-ticket)) .sw-shell,
+  body:not(:has(.foliar-print-ticket)) .sw-card {
+    background: #FFFFFF !important;
+    color: #000000 !important;
+    box-shadow: none !important;
+  }
+
+  body:not(:has(.foliar-print-ticket)) .sw-grid {
+    border-color: #CCCCCC !important;
+  }
 }
+
+.sw-card {
+  position: relative;
+  overflow: hidden;
+}
+
+.sw-card::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  opacity: 0;
+  background: radial-gradient(
+    320px circle at var(--mx, 50%) var(--my, 50%),
+    rgba(10, 10, 10, 0.055),
+    transparent 60%
+  );
+  transition: opacity 260ms ease;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .sw-card:hover::after {
+    opacity: 1;
+  }
+}
+
+@keyframes swRise {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.sw-enter {
+  animation: swRise 380ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sw-card::after {
+    display: none;
+  }
+  .sw-enter {
+    animation: none !important;
+  }
+}
+

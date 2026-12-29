@@ -12,16 +12,18 @@ import {
   Share2,
   SlidersHorizontal,
   Trash2,
+  Truck,
   X,
 } from 'lucide-react';
 import { FULFILLMENT_STATUSES, PAYMENT_METHODS } from '../data/catalog';
-import { FulfillmentStatus, Order, PaymentMethod } from '../types/foliar';
+import { FulfillmentStatus, Order, PaymentMethod, PieceCosts } from '../types/foliar';
 import {
   buildWhatsAppReceiptText,
   buildWhatsAppReceiptUrl,
   buildWhatsAppReminderUrl,
   createId,
   formatDateShort,
+  formatDisplayLocation,
   formatUGX,
   getDueDateInfo,
   getOrderMetrics,
@@ -35,6 +37,15 @@ import {
   shareReceiptTicketPdf,
 } from '../utils/receipt';
 import { FoliarReceiptTicket } from './FoliarReceiptTicket';
+import { OrderCostEditor } from './OrderCostEditor';
+import {
+  buildRiderHandoverMessage,
+  buildWhatsAppApprovalMessage,
+  mapFulfillmentStatusToStage,
+  PRODUCTION_STAGES,
+  ProductionStage,
+  toExtendedOrder,
+} from '../utils/foliarOpsSuite';
 
 interface OrderDetailModalProps {
   order: Order;
@@ -42,6 +53,8 @@ interface OrderDetailModalProps {
   onClose: () => void;
   onEditOrder: (order: Order) => void;
   onUpdateStatus: (orderId: string, status: FulfillmentStatus) => void;
+  onUpdateStage?: (orderId: string, stage: ProductionStage) => void;
+  onUpdatePieceCosts?: (orderId: string, pieceCosts: PieceCosts) => void;
   onAddPayment: (
     orderId: string,
     payment: { id: string; amount: number; method: PaymentMethod; date: string; note?: string }
@@ -57,6 +70,8 @@ export function OrderDetailModal({
   onClose,
   onEditOrder,
   onUpdateStatus,
+  onUpdateStage,
+  onUpdatePieceCosts,
   onAddPayment,
   onDeletePayment,
   onDeleteOrder,
@@ -156,6 +171,18 @@ export function OrderDetailModal({
     }
   };
 
+  const extendedOrder = toExtendedOrder(order);
+  const currentStage = mapFulfillmentStatusToStage(order.fulfillmentStatus, order.stage);
+
+  const handleCopyOpsMessage = async (text: string, label: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      onNotify(`${label} copied`);
+    } catch {
+      onNotify(`Could not copy ${label.toLowerCase()} automatically`);
+    }
+  };
+
   const handleRecordPayment = (e: React.FormEvent) => {
     e.preventDefault();
     const numeric = Number(amountInput.replace(/,/g, ''));
@@ -212,7 +239,12 @@ export function OrderDetailModal({
               </h2>
               {(order.customerPhone || order.customerLocation) && (
                 <p className="text-xs sm:text-sm text-[#6B707A] mt-0.5 truncate">
-                  {[order.customerPhone, order.customerLocation].filter(Boolean).join(' · ')}
+                  {[
+                    order.customerPhone,
+                    order.customerLocation ? formatDisplayLocation(order.customerLocation) : '',
+                  ]
+                    .filter(Boolean)
+                    .join(' · ')}
                 </p>
               )}
             </div>
@@ -311,6 +343,37 @@ export function OrderDetailModal({
                 )}
                 <span>{copied ? 'Copied' : 'Copy'}</span>
               </button>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-center gap-2">
+              <button
+                type="button"
+                onClick={() =>
+                  void handleCopyOpsMessage(
+                    buildWhatsAppApprovalMessage(extendedOrder),
+                    'WA approval message'
+                  )
+                }
+                className="inline-flex items-center gap-1.5 min-h-[40px] px-4 rounded-full border border-black/[0.14] bg-white hover:bg-[#F5F5F4] text-xs font-semibold text-[#0A0A0A] cursor-pointer whitespace-nowrap"
+              >
+                <Copy className="h-3.5 w-3.5 shrink-0" />
+                <span>Copy WA Approval</span>
+              </button>
+              {currentStage === 'out_for_delivery' && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    void handleCopyOpsMessage(
+                      buildRiderHandoverMessage(extendedOrder),
+                      'Rider handover'
+                    )
+                  }
+                  className="inline-flex items-center gap-1.5 min-h-[40px] px-4 rounded-full bg-[#0A0A0A] hover:bg-[#232329] text-white text-xs font-semibold cursor-pointer whitespace-nowrap"
+                >
+                  <Truck className="h-3.5 w-3.5 shrink-0" />
+                  <span>Copy Rider Handover</span>
+                </button>
+              )}
             </div>
 
             <div className="flex items-center justify-center gap-5 text-xs font-medium text-[#6B707A]">
@@ -444,7 +507,95 @@ export function OrderDetailModal({
                   );
                 })}
               </div>
+              {order.fulfillmentStatus === 'Delivered' && order.deliveredAt && (
+                <p className="text-[11px] font-mono tabular-nums text-[#16A34A] mt-2 font-medium">
+                  Delivered on {order.deliveredAt} · Included in January Plan realized totals
+                </p>
+              )}
+              {order.fulfillmentStatus !== 'Delivered' && (
+                <p className="text-[11px] text-[#6B707A] mt-2">
+                  Currently in pipeline — mark as Delivered to compute into January Plan totals.
+                </p>
+              )}
             </div>
+
+            {/* Production Stage Pills + WA Approval / Rider Handover */}
+            <div className="rounded-2xl bg-[#F6F6F7] p-4 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="text-xs font-semibold text-[#0D0D10]">Production stage</div>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void handleCopyOpsMessage(
+                        buildWhatsAppApprovalMessage(extendedOrder),
+                        'WA approval message'
+                      )
+                    }
+                    className="inline-flex items-center gap-1.5 min-h-[34px] px-3 rounded-full border border-black/[0.14] bg-white hover:bg-[#ECEEF0] text-[11px] font-semibold text-[#0D0D10] cursor-pointer whitespace-nowrap"
+                  >
+                    <Copy className="h-3 w-3 shrink-0" />
+                    <span>Copy WA Approval</span>
+                  </button>
+                  {currentStage === 'out_for_delivery' && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void handleCopyOpsMessage(
+                          buildRiderHandoverMessage(extendedOrder),
+                          'Rider handover'
+                        )
+                      }
+                      className="inline-flex items-center gap-1.5 min-h-[34px] px-3 rounded-full bg-[#0D0D10] hover:bg-[#232329] text-white text-[11px] font-semibold cursor-pointer whitespace-nowrap"
+                    >
+                      <Truck className="h-3 w-3 shrink-0" />
+                      <span>Copy Rider Handover</span>
+                    </button>
+                  )}
+                </div>
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {PRODUCTION_STAGES.map((st) => {
+                  const active = currentStage === st.key;
+                  return (
+                    <button
+                      key={st.key}
+                      type="button"
+                      aria-pressed={active}
+                      onClick={() => {
+                        if (onUpdateStage) {
+                          onUpdateStage(order.id, st.key);
+                        } else {
+                          const statusMap: Record<ProductionStage, FulfillmentStatus> = {
+                            mockup: 'Pending',
+                            printing: 'In Production',
+                            framing: 'In Production',
+                            out_for_delivery: 'Ready',
+                            delivered: 'Delivered',
+                          };
+                          onUpdateStatus(order.id, statusMap[st.key]);
+                        }
+                      }}
+                      className={`min-h-[36px] px-3 rounded-full text-xs font-medium whitespace-nowrap transition-colors cursor-pointer ${
+                        active
+                          ? 'bg-[#0D0D10] text-white font-semibold'
+                          : 'bg-white border border-black/[0.08] text-[#0D0D10] hover:bg-[#ECEEF0]'
+                      }`}
+                    >
+                      {st.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {onUpdatePieceCosts && (
+              <OrderCostEditor
+                saleUgx={order.total}
+                value={order.pieceCosts}
+                onChange={(nextCosts) => onUpdatePieceCosts(order.id, nextCosts)}
+              />
+            )}
 
             <div className="border-t border-black/[0.06] pt-5">
               <h3 className="text-sm font-bold text-[#0D0D10] mb-3">

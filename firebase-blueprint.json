@@ -32,7 +32,7 @@
     },
     "Order": {
       "title": "Order",
-      "description": "Custom wood-framed canvas print order with line items, payments, delivery details, and optional due date.",
+      "description": "Custom wood-framed canvas print order with line items, payments, delivery details, production costs, stage, deposit, review flag, and delivery date.",
       "type": "object",
       "properties": {
         "id": {
@@ -109,6 +109,28 @@
           "type": "string",
           "maxLength": 20
         },
+        "pieceCosts": {
+          "type": "object",
+          "description": "Per-order production costs (canvas, frame, nails, delivery, other in UGX)."
+        },
+        "deliveredAt": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "depositPaidUgx": {
+          "type": "number"
+        },
+        "hasPhotoReview": {
+          "type": "boolean"
+        },
+        "stage": {
+          "type": "string",
+          "enum": ["mockup", "printing", "framing", "out_for_delivery", "delivered"]
+        },
+        "finish": {
+          "type": "string",
+          "enum": ["frame", "gallery", "rolled"]
+        },
         "serverCreatedAt": {
           "type": "string",
           "format": "date-time"
@@ -143,7 +165,7 @@
     },
     "Expense": {
       "title": "Expense",
-      "description": "Studio operating expense entry in UGX.",
+      "description": "Standalone studio overhead expense entry in UGX.",
       "type": "object",
       "properties": {
         "id": {
@@ -212,6 +234,184 @@
         "serverCreatedAt",
         "serverUpdatedAt"
       ]
+    },
+    "B2BLead": {
+      "title": "B2BLead",
+      "description": "B2B and Foliar Corners sales pipeline lead.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 140
+        },
+        "venueType": {
+          "type": "string",
+          "enum": ["cafe", "salon", "airbnb", "office"]
+        },
+        "contact": {
+          "type": "string",
+          "maxLength": 140
+        },
+        "dealValueUgx": {
+          "type": "number"
+        },
+        "stage": {
+          "type": "string",
+          "enum": ["pitched", "mockup", "proposal", "closed"]
+        },
+        "note": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "convertedOrderId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "serverCreatedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "serverUpdatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "ownerId",
+        "name",
+        "venueType",
+        "contact",
+        "dealValueUgx",
+        "stage",
+        "note",
+        "serverCreatedAt",
+        "serverUpdatedAt"
+      ]
+    },
+    "FridaySnapshot": {
+      "title": "FridaySnapshot",
+      "description": "Weekly Friday KPI snapshot stored for side-by-side comparison.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "date": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "revenueUgx": { "type": "number" },
+        "outflowsUgx": { "type": "number" },
+        "netMoneyUgx": { "type": "number" },
+        "marginPct": { "type": "number" },
+        "deliveredOrders": { "type": "number" },
+        "setsCount": { "type": "number" },
+        "b2bDeals": { "type": "number" },
+        "topSize": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "videosPosted": { "type": "number" },
+        "note": {
+          "type": "string",
+          "maxLength": 600
+        },
+        "serverCreatedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "serverUpdatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "ownerId",
+        "date",
+        "revenueUgx",
+        "outflowsUgx",
+        "netMoneyUgx",
+        "marginPct",
+        "deliveredOrders",
+        "setsCount",
+        "b2bDeals",
+        "topSize",
+        "videosPosted",
+        "note",
+        "serverCreatedAt",
+        "serverUpdatedAt"
+      ]
+    },
+    "PlannerState": {
+      "title": "PlannerState",
+      "description": "Compact document storing manual planner offsets, timeline week checks, notes, order tags, and shift handover note.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "manualOffsets": { "type": "object" },
+        "extraManualValues": { "type": "object" },
+        "orderMeta": { "type": "object" },
+        "doneWeeks": { "type": "object" },
+        "weekNotes": { "type": "object" },
+        "shiftHandoverNote": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "shiftHandoverUpdatedAt": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "serverCreatedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "serverUpdatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "manualOffsets",
+        "extraManualValues",
+        "orderMeta",
+        "doneWeeks",
+        "weekNotes",
+        "shiftHandoverNote",
+        "shiftHandoverUpdatedAt",
+        "serverCreatedAt",
+        "serverUpdatedAt"
+      ]
     }
   },
   "firestore": {
@@ -221,11 +421,27 @@
     },
     "/users/{userId}/orders/{orderId}": {
       "schema": { "$ref": "#/entities/Order" },
-      "description": "Private orders owned by the signed-in user."
+      "description": "Private orders owned by the signed-in user including pieceCosts, stage, depositPaidUgx, hasPhotoReview, and deliveredAt."
     },
     "/users/{userId}/expenses/{expenseId}": {
       "schema": { "$ref": "#/entities/Expense" },
-      "description": "Private expenses owned by the signed-in user."
+      "description": "Legacy expenses collection retained for backwards compatibility."
+    },
+    "/users/{userId}/overheadExpenses/{expenseId}": {
+      "schema": { "$ref": "#/entities/Expense" },
+      "description": "Standalone overhead expenses owned by the signed-in user."
+    },
+    "/users/{userId}/b2bLeads/{leadId}": {
+      "schema": { "$ref": "#/entities/B2BLead" },
+      "description": "B2B and Foliar Corners pipeline leads owned by the signed-in user."
+    },
+    "/users/{userId}/fridaySnapshots/{snapshotId}": {
+      "schema": { "$ref": "#/entities/FridaySnapshot" },
+      "description": "Weekly Friday KPI review snapshots owned by the signed-in user."
+    },
+    "/users/{userId}/plannerState/{stateId}": {
+      "schema": { "$ref": "#/entities/PlannerState" },
+      "description": "Manual planner offsets, timeline week checks/notes, order tags, and shift handover note owned by the signed-in user."
     }
   }
 }

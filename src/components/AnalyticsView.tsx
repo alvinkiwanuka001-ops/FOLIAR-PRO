@@ -21,6 +21,15 @@ import {
   parseBackupJson,
 } from '../utils/format';
 import { PWAInstallButton } from './PWAInstallButton';
+import { AnalyticsExpensesLedger } from './AnalyticsExpensesLedger';
+import {
+  mapAppExpenseToLedgerExpense,
+  mapAppOrderToLedgerOrder,
+  OrderLedgerMeta,
+} from '../utils/foliarLedgerSync';
+import { FOLIAR_LEDGER_STORAGE_KEY } from '../hooks/useFoliarLedger';
+import { useFoliarSummary } from '../hooks/useFoliarSummary';
+import { getAnalyticsHeroSnapshot, validateBackupJson } from '../utils/qaConsistencyPatch';
 
 interface AnalyticsViewProps {
   orders: Order[];
@@ -274,14 +283,20 @@ export function AnalyticsView({
     if (!file) return;
     try {
       const text = await file.text();
+      const check = validateBackupJson(text);
+      if (check.ok === false) {
+        onNotify(check.error);
+        return;
+      }
       const parsed = parseBackupJson(text);
       if (parsed.orders.length === 0 && parsed.expenses.length === 0) {
         onNotify('Backup file is empty');
         return;
       }
       setPendingBackup(parsed);
-    } catch {
-      onNotify('Invalid JSON backup file');
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Invalid JSON file.';
+      onNotify(msg);
     }
   };
 
@@ -292,6 +307,34 @@ export function AnalyticsView({
   const rangedExpenses = useMemo(
     () => expenses.filter((e) => isWithinRange(e.date, range)),
     [expenses, range]
+  );
+
+  const ledgerOrderMeta = useMemo<Record<string, OrderLedgerMeta>>(() => {
+    if (typeof window === 'undefined') return {};
+    try {
+      const raw = window.localStorage.getItem(FOLIAR_LEDGER_STORAGE_KEY);
+      if (!raw) return {};
+      const parsed = JSON.parse(raw) as { orderMeta?: Record<string, OrderLedgerMeta> };
+      return parsed?.orderMeta && typeof parsed.orderMeta === 'object' ? parsed.orderMeta : {};
+    } catch {
+      return {};
+    }
+  }, [orders, expenses]);
+
+  const unifiedLedgerOrders = useMemo(
+    () => rangedOrders.map((o) => mapAppOrderToLedgerOrder(o, ledgerOrderMeta[o.id])),
+    [rangedOrders, ledgerOrderMeta]
+  );
+
+  const unifiedLedgerExpenses = useMemo(
+    () => rangedExpenses.map(mapAppExpenseToLedgerExpense),
+    [rangedExpenses]
+  );
+
+  const { ledger: unifiedLedger } = useFoliarSummary(unifiedLedgerOrders, unifiedLedgerExpenses);
+  const heroSnapshot = useMemo(
+    () => getAnalyticsHeroSnapshot(unifiedLedgerOrders, unifiedLedgerExpenses),
+    [unifiedLedgerOrders, unifiedLedgerExpenses]
   );
 
   const totalBooked = rangedOrders.reduce((s, o) => s + o.total, 0);
@@ -305,7 +348,6 @@ export function AnalyticsView({
   );
   const totalBalanceDue = rangedOrders.reduce((s, o) => s + getOrderMetrics(o).balanceDue, 0);
   const totalExpenses = rangedExpenses.reduce((s, e) => s + e.amount, 0);
-  const netCollected = totalCollected - totalExpenses;
   const totalPieces = rangedOrders.reduce(
     (s, o) => s + o.items.reduce((sum, i) => sum + i.quantity, 0),
     0
@@ -342,20 +384,20 @@ export function AnalyticsView({
       return Math.max(0, dayCount - 1 - Math.floor(clamped / bucketSize));
     };
 
-    for (const o of orders) {
-      for (const p of o.payments) {
-        if (!isWithinRange(p.date, range)) continue;
-        const idx = mapDateToBucket(p.date);
-        if (idx >= 0) buckets[idx].income += p.amount;
-      }
+    for (const o of unifiedLedgerOrders) {
+      if (o.status !== 'delivered') continue;
+      const dStr = o.deliveredAt || o.createdAt || new Date().toISOString().slice(0, 10);
+      const idx = mapDateToBucket(dStr);
+      if (idx >= 0) buckets[idx].income += Number(o.amountUgx || 0);
     }
-    for (const e of rangedExpenses) {
-      const idx = mapDateToBucket(e.date);
-      if (idx >= 0) buckets[idx].expense += e.amount;
+    for (const entry of unifiedLedger.entries) {
+      if (!entry.realized) continue;
+      const idx = mapDateToBucket(entry.date);
+      if (idx >= 0) buckets[idx].expense += entry.amountUgx;
     }
 
     return buckets;
-  }, [orders, rangedExpenses, range]);
+  }, [unifiedLedgerOrders, unifiedLedger.entries, range]);
 
   const transactions = useMemo(() => {
     type TxRow =
@@ -555,12 +597,17 @@ export function AnalyticsView({
         <section className="lg:col-span-7 rounded-[28px] bg-[#F6F6F7] p-6 space-y-5">
           <div className="flex flex-wrap items-start justify-between gap-4">
             <div>
-              <div className="text-xs font-medium text-[#6B707A]">Net collected</div>
-              <div className="font-display font-extrabold tabular-nums text-3xl sm:text-5xl tracking-[-0.03em] text-[#0D0D10] mt-1">
-                {formatUGX(netCollected)}
+              <div className="text-xs font-medium text-[#6B707A]">Net balance</div>
+              <div
+                className={`font-display font-extrabold tabular-nums text-3xl sm:text-5xl tracking-[-0.03em] mt-1 ${
+                  heroSnapshot.netMoneyAvailableUgx < 0 ? 'text-[#DC2626]' : 'text-[#0D0D10]'
+                }`}
+              >
+                {formatUGX(heroSnapshot.netMoneyAvailableUgx)}
               </div>
               <p className="text-xs text-[#6B707A] font-mono tabular-nums mt-1.5">
-                {formatUGX(totalCollected)} in · {formatUGX(totalExpenses)} out
+                {formatUGX(heroSnapshot.bankedRevenueUgx)} in ·{' '}
+                {formatUGX(heroSnapshot.realizedTotalOutflowsUgx)} out (COGS + Overhead)
               </p>
             </div>
 
@@ -661,23 +708,23 @@ export function AnalyticsView({
                 METHOD_SHADE[entry.method] === '#4A4E57';
               return (
                 <div key={entry.method} className="space-y-1">
-                  <div className="relative h-12 rounded-2xl bg-[#F4F5F7] overflow-hidden flex items-center justify-between px-4">
+                  <div className="relative h-12 rounded-2xl bg-[#F4F5F7] overflow-hidden flex items-center justify-between gap-3 px-4">
                     <div
-                      className="absolute inset-y-0 left-0 rounded-2xl transition-all duration-300"
+                      className="absolute inset-y-0 left-0 z-0 rounded-2xl transition-all duration-300"
                       style={{
                         width: `${barPct}%`,
                         backgroundColor: METHOD_SHADE[entry.method],
                       }}
                     />
                     <span
-                      className={`relative z-10 text-sm font-semibold ${
+                      className={`relative z-[1] min-w-0 flex-1 overflow-hidden text-ellipsis whitespace-nowrap text-sm font-semibold ${
                         barPct > 40 && isDarkBar ? 'text-white' : 'text-[#0D0D10]'
                       }`}
                     >
                       {entry.method}
                     </span>
                     <span
-                      className={`relative z-10 font-mono tabular-nums text-xs font-bold ${
+                      className={`relative z-[1] shrink-0 whitespace-nowrap font-mono tabular-nums text-xs font-bold ${
                         barPct > 86 && isDarkBar ? 'text-white' : 'text-[#0D0D10]'
                       }`}
                     >
@@ -709,21 +756,21 @@ export function AnalyticsView({
                 return (
                   <div
                     key={item.label}
-                    className="relative h-11 rounded-2xl bg-[#F4F5F7] overflow-hidden flex items-center justify-between px-4"
+                    className="relative h-11 rounded-2xl bg-[#F4F5F7] overflow-hidden flex items-center justify-between gap-3 px-4"
                   >
                     <div
-                      className="absolute inset-y-0 left-0 rounded-2xl"
+                      className="absolute inset-y-0 left-0 z-0 rounded-2xl"
                       style={{ width: `${widthPct}%`, backgroundColor: shade }}
                     />
                     <span
-                      className={`relative z-10 text-xs sm:text-sm font-semibold ${
+                      className={`relative z-[1] min-w-0 flex-1 overflow-hidden text-ellipsis whitespace-nowrap text-xs sm:text-sm font-semibold ${
                         widthPct > 38 && isDark ? 'text-white' : 'text-[#0D0D10]'
                       }`}
                     >
                       {item.label}
                     </span>
                     <span
-                      className={`relative z-10 font-mono tabular-nums text-xs font-bold ${
+                      className={`relative z-[1] shrink-0 whitespace-nowrap font-mono tabular-nums text-xs font-bold ${
                         widthPct > 84 && isDark ? 'text-white' : 'text-[#0D0D10]'
                       }`}
                     >
@@ -876,6 +923,16 @@ export function AnalyticsView({
           </div>
         )}
       </section>
+
+      {/* Unified Order-Attached Expenses + Transparent Net Money */}
+      <AnalyticsExpensesLedger
+        orders={unifiedLedgerOrders}
+        overheadExpenses={unifiedLedgerExpenses}
+        onSelectOrder={(orderId) => {
+          const target = orders.find((o) => o.id === orderId);
+          if (target) onSelectOrder(target, 'manage');
+        }}
+      />
 
       {/* Expenses by Category + Storage */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">

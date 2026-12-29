@@ -1,56 +1,70 @@
-import { useCallback, useEffect, useState } from 'react';
-import {
-  onAuthStateChanged,
-  signInWithPopup,
-  signOut,
-  User,
-} from 'firebase/auth';
-import {
-  collection,
-  deleteDoc,
-  doc,
-  getDoc,
-  limit,
-  onSnapshot,
-  query,
-  serverTimestamp,
-  setDoc,
-  updateDoc,
-  where,
-  writeBatch,
-} from 'firebase/firestore';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { onAuthStateChanged, signInWithPopup, signOut, User } from 'firebase/auth';
+import { doc, getDoc, serverTimestamp, setDoc, updateDoc } from 'firebase/firestore';
 import {
   auth,
   db,
   googleProvider,
   handleFirestoreError,
   OperationType,
-  sanitizeId,
-  sanitizePayments,
+  PlannerStatePayload,
   testConnection,
-  toFirestoreExpenseFields,
-  toFirestoreOrderFields,
 } from '../lib/firebase';
-import { Expense, FulfillmentStatus, Order, PaymentEntry } from '../types/foliar';
+import {
+  subscribeFoliarCollections,
+  syncBulkUpload,
+  syncClearAll,
+  syncDeleteB2BLead,
+  syncDeleteFridaySnapshot,
+  syncDeleteOrder,
+  syncDeleteOverheadExpense,
+  syncSaveFridaySnapshot,
+  syncSavePlannerState,
+  syncUpdateOrderPayments,
+  syncUpdateOrderPieceCosts,
+  syncUpdateOrderStage,
+  syncUpsertB2BLead,
+  syncUpsertOrder,
+  syncUpsertOverheadExpense,
+} from '../lib/firebaseSync';
+import {
+  Expense,
+  FulfillmentStatus,
+  Order,
+  PaymentEntry,
+  PieceCosts,
+} from '../types/foliar';
+import { B2BLead, FridaySnapshot, ProductionStage } from '../utils/foliarOpsSuite';
+import { useOnlineStatus } from './useOnlineStatus';
+
+export type SyncBadgeState = 'synced' | 'syncing' | 'offline' | 'local';
 
 interface UseCloudSyncOptions {
   onRemoteOrders: (orders: Order[]) => void;
   onRemoteExpenses: (expenses: Expense[]) => void;
+  onRemoteB2BLeads: (leads: B2BLead[]) => void;
+  onRemoteFridaySnapshots: (snapshots: FridaySnapshot[]) => void;
+  onRemotePlannerState: (state: PlannerStatePayload | null) => void;
   onToast: (message: string) => void;
 }
 
 export function useCloudSync({
   onRemoteOrders,
   onRemoteExpenses,
+  onRemoteB2BLeads,
+  onRemoteFridaySnapshots,
+  onRemotePlannerState,
   onToast,
 }: UseCloudSyncOptions) {
+  const isOnline = useOnlineStatus();
   const [user, setUser] = useState<User | null>(null);
   const [authReady, setAuthReady] = useState(false);
   const [profileReady, setProfileReady] = useState(false);
   const [syncReady, setSyncReady] = useState(false);
   const [signingIn, setSigningIn] = useState(false);
-  const [cloudOrderIds, setCloudOrderIds] = useState<Set<string>>(new Set());
-  const [cloudExpenseIds, setCloudExpenseIds] = useState<Set<string>>(new Set());
+  const cloudOrderIdsRef = useRef<Set<string>>(new Set());
+  const cloudExpenseIdsRef = useRef<Set<string>>(new Set());
+  const plannerDebounceRef = useRef<number | null>(null);
 
   useEffect(() => {
     void testConnection();
@@ -61,8 +75,8 @@ export function useCloudSync({
       setSyncReady(false);
 
       if (!nextUser) {
-        setCloudOrderIds(new Set());
-        setCloudExpenseIds(new Set());
+        cloudOrderIdsRef.current = new Set();
+        cloudExpenseIdsRef.current = new Set();
         return;
       }
 
@@ -70,7 +84,11 @@ export function useCloudSync({
       try {
         const ref = doc(db, 'users', nextUser.uid);
         const snap = await getDoc(ref);
-        const safeName = (nextUser.displayName || nextUser.email?.split('@')[0] || 'Foliar Owner').slice(0, 120);
+        const safeName = (
+          nextUser.displayName ||
+          nextUser.email?.split('@')[0] ||
+          'Foliar Owner'
+        ).slice(0, 120);
         const safeEmail = (nextUser.email || '').slice(0, 200);
         if (!snap.exists()) {
           await setDoc(ref, {
@@ -100,90 +118,38 @@ export function useCloudSync({
     const uid = user?.uid;
     if (!authReady || !profileReady || !uid) return;
 
-    const ordersPath = `users/${uid}/orders`;
-    const expensesPath = `users/${uid}/expenses`;
-
-    let gotOrders = false;
-    let gotExpenses = false;
-
-    const ordersQuery = query(
-      collection(db, 'users', uid, 'orders'),
-      where('ownerId', '==', uid),
-      limit(500)
-    );
-    const expensesQuery = query(
-      collection(db, 'users', uid, 'expenses'),
-      where('ownerId', '==', uid),
-      limit(500)
-    );
-
-    const unsubOrders = onSnapshot(
-      ordersQuery,
-      (snapshot) => {
-        const list: Order[] = snapshot.docs.map((d) => {
-          const raw = d.data() as Partial<Order> & { notes?: string; dueDate?: string };
-          return {
-            id: raw.id || d.id,
-            orderNumber: raw.orderNumber || 'FLR-000',
-            createdAt: raw.createdAt || new Date().toISOString(),
-            customerName: raw.customerName || 'Client',
-            customerPhone: raw.customerPhone || '',
-            customerLocation: raw.customerLocation || '',
-            items: Array.isArray(raw.items) ? raw.items : [],
-            subtotal: Number(raw.subtotal) || 0,
-            discount: Number(raw.discount) || 0,
-            deliveryMode: raw.deliveryMode || 'kampala',
-            deliveryFee: Number(raw.deliveryFee) || 0,
-            freeDeliveryApplied: Boolean(raw.freeDeliveryApplied),
-            total: Number(raw.total) || 0,
-            payments: Array.isArray(raw.payments) ? raw.payments : [],
-            fulfillmentStatus: raw.fulfillmentStatus || 'Pending',
-            notes: raw.notes || undefined,
-            dueDate: raw.dueDate || undefined,
-          };
-        });
-        list.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
-        setCloudOrderIds(new Set(list.map((o) => o.id)));
+    return subscribeFoliarCollections(uid, {
+      onOrders: (list) => {
+        cloudOrderIdsRef.current = new Set(list.map((o) => o.id));
         onRemoteOrders(list);
-        gotOrders = true;
-        if (gotOrders && gotExpenses) setSyncReady(true);
       },
-      (err) => {
-        handleFirestoreError(err, OperationType.LIST, ordersPath);
-      }
-    );
-
-    const unsubExpenses = onSnapshot(
-      expensesQuery,
-      (snapshot) => {
-        const list: Expense[] = snapshot.docs.map((d) => {
-          const raw = d.data() as Partial<Expense> & { vendor?: string };
-          return {
-            id: raw.id || d.id,
-            date: raw.date || new Date().toISOString().slice(0, 10),
-            category: raw.category || 'Other',
-            description: raw.description || 'Expense',
-            amount: Number(raw.amount) || 0,
-            method: raw.method || 'MTN MoMo',
-            vendor: raw.vendor || undefined,
-          };
-        });
-        list.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
-        setCloudExpenseIds(new Set(list.map((e) => e.id)));
+      onOverheadExpenses: (list) => {
+        cloudExpenseIdsRef.current = new Set(list.map((e) => e.id));
         onRemoteExpenses(list);
-        gotExpenses = true;
-        if (gotOrders && gotExpenses) setSyncReady(true);
       },
-      (err) => {
-        handleFirestoreError(err, OperationType.LIST, expensesPath);
-      }
-    );
+      onB2BLeads: onRemoteB2BLeads,
+      onFridaySnapshots: onRemoteFridaySnapshots,
+      onPlannerState: onRemotePlannerState,
+      onReady: () => setSyncReady(true),
+    });
+  }, [
+    authReady,
+    profileReady,
+    user?.uid,
+    onRemoteOrders,
+    onRemoteExpenses,
+    onRemoteB2BLeads,
+    onRemoteFridaySnapshots,
+    onRemotePlannerState,
+  ]);
 
+  useEffect(() => {
     return () => {
-      unsubOrders();
-      unsubExpenses();
+      if (plannerDebounceRef.current) {
+        window.clearTimeout(plannerDebounceRef.current);
+      }
     };
-  }, [authReady, profileReady, user?.uid, onRemoteOrders, onRemoteExpenses]);
+  }, []);
 
   const signInWithGoogle = useCallback(async () => {
     setSigningIn(true);
@@ -210,59 +176,39 @@ export function useCloudSync({
     async (order: Order, isEdit: boolean) => {
       const uid = user?.uid;
       if (!uid || !profileReady) return;
-      const safeId = sanitizeId(order.id, 'ord');
-      const path = `users/${uid}/orders/${safeId}`;
-      const fields = toFirestoreOrderFields({ ...order, id: safeId }, uid);
-      try {
-        const ref = doc(db, 'users', uid, 'orders', safeId);
-        if (isEdit) {
-          await updateDoc(ref, {
-            orderNumber: fields.orderNumber,
-            createdAt: fields.createdAt,
-            customerName: fields.customerName,
-            customerPhone: fields.customerPhone,
-            customerLocation: fields.customerLocation,
-            items: fields.items,
-            subtotal: fields.subtotal,
-            discount: fields.discount,
-            deliveryMode: fields.deliveryMode,
-            deliveryFee: fields.deliveryFee,
-            freeDeliveryApplied: fields.freeDeliveryApplied,
-            total: fields.total,
-            payments: fields.payments,
-            fulfillmentStatus: fields.fulfillmentStatus,
-            notes: fields.notes,
-            dueDate: fields.dueDate,
-            serverUpdatedAt: serverTimestamp(),
-          });
-        } else {
-          await setDoc(ref, {
-            ...fields,
-            serverCreatedAt: serverTimestamp(),
-            serverUpdatedAt: serverTimestamp(),
-          });
-        }
-      } catch (err) {
-        handleFirestoreError(err, isEdit ? OperationType.UPDATE : OperationType.CREATE, path);
-      }
+      await syncUpsertOrder(uid, order, isEdit);
     },
     [user?.uid, profileReady]
   );
 
   const updateOrderStatusCloud = useCallback(
-    async (orderId: string, fulfillmentStatus: FulfillmentStatus) => {
+    async (
+      orderId: string,
+      fulfillmentStatus: FulfillmentStatus,
+      stage?: ProductionStage,
+      deliveredAt?: string
+    ) => {
       const uid = user?.uid;
       if (!uid || !profileReady) return;
-      const safeId = sanitizeId(orderId, 'ord');
-      const path = `users/${uid}/orders/${safeId}`;
-      try {
-        await updateDoc(doc(db, 'users', uid, 'orders', safeId), {
-          fulfillmentStatus,
-          serverUpdatedAt: serverTimestamp(),
-        });
-      } catch (err) {
-        handleFirestoreError(err, OperationType.UPDATE, path);
-      }
+      const derivedStage: ProductionStage =
+        stage ??
+        (fulfillmentStatus === 'Delivered'
+          ? 'delivered'
+          : fulfillmentStatus === 'Ready'
+          ? 'out_for_delivery'
+          : fulfillmentStatus === 'In Production'
+          ? 'framing'
+          : 'mockup');
+      await syncUpdateOrderStage(uid, orderId, fulfillmentStatus, derivedStage, deliveredAt);
+    },
+    [user?.uid, profileReady]
+  );
+
+  const updateOrderPieceCostsCloud = useCallback(
+    async (orderId: string, pieceCosts: PieceCosts) => {
+      const uid = user?.uid;
+      if (!uid || !profileReady) return;
+      await syncUpdateOrderPieceCosts(uid, orderId, pieceCosts);
     },
     [user?.uid, profileReady]
   );
@@ -271,16 +217,7 @@ export function useCloudSync({
     async (orderId: string, payments: PaymentEntry[]) => {
       const uid = user?.uid;
       if (!uid || !profileReady) return;
-      const safeId = sanitizeId(orderId, 'ord');
-      const path = `users/${uid}/orders/${safeId}`;
-      try {
-        await updateDoc(doc(db, 'users', uid, 'orders', safeId), {
-          payments: sanitizePayments(payments),
-          serverUpdatedAt: serverTimestamp(),
-        });
-      } catch (err) {
-        handleFirestoreError(err, OperationType.UPDATE, path);
-      }
+      await syncUpdateOrderPayments(uid, orderId, payments);
     },
     [user?.uid, profileReady]
   );
@@ -289,13 +226,7 @@ export function useCloudSync({
     async (orderId: string) => {
       const uid = user?.uid;
       if (!uid || !profileReady) return;
-      const safeId = sanitizeId(orderId, 'ord');
-      const path = `users/${uid}/orders/${safeId}`;
-      try {
-        await deleteDoc(doc(db, 'users', uid, 'orders', safeId));
-      } catch (err) {
-        handleFirestoreError(err, OperationType.DELETE, path);
-      }
+      await syncDeleteOrder(uid, orderId);
     },
     [user?.uid, profileReady]
   );
@@ -304,31 +235,7 @@ export function useCloudSync({
     async (expense: Expense, isEdit: boolean) => {
       const uid = user?.uid;
       if (!uid || !profileReady) return;
-      const safeId = sanitizeId(expense.id, 'exp');
-      const path = `users/${uid}/expenses/${safeId}`;
-      const fields = toFirestoreExpenseFields({ ...expense, id: safeId }, uid);
-      try {
-        const ref = doc(db, 'users', uid, 'expenses', safeId);
-        if (isEdit) {
-          await updateDoc(ref, {
-            date: fields.date,
-            category: fields.category,
-            description: fields.description,
-            amount: fields.amount,
-            method: fields.method,
-            vendor: fields.vendor,
-            serverUpdatedAt: serverTimestamp(),
-          });
-        } else {
-          await setDoc(ref, {
-            ...fields,
-            serverCreatedAt: serverTimestamp(),
-            serverUpdatedAt: serverTimestamp(),
-          });
-        }
-      } catch (err) {
-        handleFirestoreError(err, isEdit ? OperationType.UPDATE : OperationType.CREATE, path);
-      }
+      await syncUpsertOverheadExpense(uid, expense, isEdit);
     },
     [user?.uid, profileReady]
   );
@@ -337,13 +244,61 @@ export function useCloudSync({
     async (expenseId: string) => {
       const uid = user?.uid;
       if (!uid || !profileReady) return;
-      const safeId = sanitizeId(expenseId, 'exp');
-      const path = `users/${uid}/expenses/${safeId}`;
-      try {
-        await deleteDoc(doc(db, 'users', uid, 'expenses', safeId));
-      } catch (err) {
-        handleFirestoreError(err, OperationType.DELETE, path);
+      await syncDeleteOverheadExpense(uid, expenseId);
+    },
+    [user?.uid, profileReady]
+  );
+
+  const upsertB2BLeadCloud = useCallback(
+    async (lead: B2BLead) => {
+      const uid = user?.uid;
+      if (!uid || !profileReady) return;
+      await syncUpsertB2BLead(uid, lead);
+    },
+    [user?.uid, profileReady]
+  );
+
+  const deleteB2BLeadCloud = useCallback(
+    async (leadId: string) => {
+      const uid = user?.uid;
+      if (!uid || !profileReady) return;
+      await syncDeleteB2BLead(uid, leadId);
+    },
+    [user?.uid, profileReady]
+  );
+
+  const saveFridaySnapshotCloud = useCallback(
+    async (snapshot: FridaySnapshot) => {
+      const uid = user?.uid;
+      if (!uid || !profileReady) return;
+      await syncSaveFridaySnapshot(uid, snapshot);
+    },
+    [user?.uid, profileReady]
+  );
+
+  const deleteFridaySnapshotCloud = useCallback(
+    async (snapshotId: string) => {
+      const uid = user?.uid;
+      if (!uid || !profileReady) return;
+      await syncDeleteFridaySnapshot(uid, snapshotId);
+    },
+    [user?.uid, profileReady]
+  );
+
+  const savePlannerStateCloud = useCallback(
+    (partialState: Partial<PlannerStatePayload>, debounceMs = 1200) => {
+      const uid = user?.uid;
+      if (!uid || !profileReady) return;
+      if (debounceMs <= 0) {
+        void syncSavePlannerState(uid, partialState);
+        return;
       }
+      if (plannerDebounceRef.current) {
+        window.clearTimeout(plannerDebounceRef.current);
+      }
+      plannerDebounceRef.current = window.setTimeout(() => {
+        void syncSavePlannerState(uid, partialState);
+      }, debounceMs);
     },
     [user?.uid, profileReady]
   );
@@ -352,118 +307,54 @@ export function useCloudSync({
     async (ordersToPush: Order[], expensesToPush: Expense[]) => {
       const uid = user?.uid;
       if (!uid || !profileReady) return;
-
-      const ops: Array<{ type: 'order' | 'expense'; data: Order | Expense }> = [
-        ...ordersToPush.map((data) => ({ type: 'order' as const, data })),
-        ...expensesToPush.map((data) => ({ type: 'expense' as const, data })),
-      ];
-
-      for (let i = 0; i < ops.length; i += 350) {
-        const slice = ops.slice(i, i + 350);
-        const batch = writeBatch(db);
-        for (const op of slice) {
-          if (op.type === 'order') {
-            const ord = op.data as Order;
-            const safeId = sanitizeId(ord.id, 'ord');
-            const ref = doc(db, 'users', uid, 'orders', safeId);
-            const fields = toFirestoreOrderFields({ ...ord, id: safeId }, uid);
-            if (cloudOrderIds.has(safeId)) {
-              batch.update(ref, {
-                orderNumber: fields.orderNumber,
-                createdAt: fields.createdAt,
-                customerName: fields.customerName,
-                customerPhone: fields.customerPhone,
-                customerLocation: fields.customerLocation,
-                items: fields.items,
-                subtotal: fields.subtotal,
-                discount: fields.discount,
-                deliveryMode: fields.deliveryMode,
-                deliveryFee: fields.deliveryFee,
-                freeDeliveryApplied: fields.freeDeliveryApplied,
-                total: fields.total,
-                payments: fields.payments,
-                fulfillmentStatus: fields.fulfillmentStatus,
-                notes: fields.notes,
-                dueDate: fields.dueDate,
-                serverUpdatedAt: serverTimestamp(),
-              });
-            } else {
-              batch.set(ref, {
-                ...fields,
-                serverCreatedAt: serverTimestamp(),
-                serverUpdatedAt: serverTimestamp(),
-              });
-            }
-          } else {
-            const exp = op.data as Expense;
-            const safeId = sanitizeId(exp.id, 'exp');
-            const ref = doc(db, 'users', uid, 'expenses', safeId);
-            const fields = toFirestoreExpenseFields({ ...exp, id: safeId }, uid);
-            if (cloudExpenseIds.has(safeId)) {
-              batch.update(ref, {
-                date: fields.date,
-                category: fields.category,
-                description: fields.description,
-                amount: fields.amount,
-                method: fields.method,
-                vendor: fields.vendor,
-                serverUpdatedAt: serverTimestamp(),
-              });
-            } else {
-              batch.set(ref, {
-                ...fields,
-                serverCreatedAt: serverTimestamp(),
-                serverUpdatedAt: serverTimestamp(),
-              });
-            }
-          }
-        }
-        try {
-          await batch.commit();
-        } catch (err) {
-          handleFirestoreError(err, OperationType.WRITE, `users/${uid}`);
-        }
-      }
+      await syncBulkUpload(
+        uid,
+        ordersToPush,
+        expensesToPush,
+        cloudOrderIdsRef.current,
+        cloudExpenseIdsRef.current
+      );
     },
-    [user?.uid, profileReady, cloudOrderIds, cloudExpenseIds]
+    [user?.uid, profileReady]
   );
 
   const clearAllCloud = useCallback(
     async (orderIds: string[], expenseIds: string[]) => {
       const uid = user?.uid;
       if (!uid || !profileReady) return;
-      const targets = [
-        ...orderIds.map((id) => doc(db, 'users', uid, 'orders', sanitizeId(id, 'ord'))),
-        ...expenseIds.map((id) => doc(db, 'users', uid, 'expenses', sanitizeId(id, 'exp'))),
-      ];
-      for (let i = 0; i < targets.length; i += 350) {
-        const batch = writeBatch(db);
-        for (const ref of targets.slice(i, i + 350)) {
-          batch.delete(ref);
-        }
-        try {
-          await batch.commit();
-        } catch (err) {
-          handleFirestoreError(err, OperationType.DELETE, `users/${uid}`);
-        }
-      }
+      await syncClearAll(uid, orderIds, expenseIds);
     },
     [user?.uid, profileReady]
   );
+
+  const syncStatus: SyncBadgeState = !isOnline
+    ? 'offline'
+    : user && syncReady
+    ? 'synced'
+    : user && !syncReady
+    ? 'syncing'
+    : 'local';
 
   return {
     user,
     authReady,
     syncReady,
+    syncStatus,
     signingIn,
     signInWithGoogle,
     signOutUser,
     upsertOrderCloud,
     updateOrderStatusCloud,
+    updateOrderPieceCostsCloud,
     updateOrderPaymentsCloud,
     deleteOrderCloud,
     upsertExpenseCloud,
     deleteExpenseCloud,
+    upsertB2BLeadCloud,
+    deleteB2BLeadCloud,
+    saveFridaySnapshotCloud,
+    deleteFridaySnapshotCloud,
+    savePlannerStateCloud,
     bulkUploadToCloud,
     clearAllCloud,
   };

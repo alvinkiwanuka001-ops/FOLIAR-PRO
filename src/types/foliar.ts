@@ -49,6 +49,14 @@ export type FulfillmentStatus = 'Pending' | 'In Production' | 'Ready' | 'Deliver
 
 export type PaymentStatus = 'Unpaid' | 'Deposit Paid' | 'Paid in Full';
 
+export interface PieceCosts {
+  canvas: number;
+  frame: number;
+  nails: number;
+  delivery: number;
+  other: number;
+}
+
 export interface Order {
   id: string;
   orderNumber: string;
@@ -67,6 +75,12 @@ export interface Order {
   fulfillmentStatus: FulfillmentStatus;
   notes?: string;
   dueDate?: string;
+  pieceCosts?: Partial<PieceCosts>;
+  deliveredAt?: string;
+  depositPaidUgx?: number;
+  hasPhotoReview?: boolean;
+  stage?: 'mockup' | 'printing' | 'framing' | 'out_for_delivery' | 'delivered';
+  finish?: 'frame' | 'gallery' | 'rolled';
 }
 
 export type ExpenseCategory =

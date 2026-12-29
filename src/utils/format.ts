@@ -24,6 +24,20 @@ export function formatUGXCompact(amount: number): string {
   return `${sign}${Math.round(abs)}`;
 }
 
+export function formatLocationLabel(raw?: string): string {
+  if (!raw) return '';
+  return raw.replace(/\s+/g, ' ').replace(/[,;:\s]+$/, '').trim();
+}
+
+export function formatDisplayLocation(location?: string): string {
+  if (!location || !location.trim()) return 'Kampala';
+  return location
+    .replace(/\s+/g, ' ')
+    .replace(/[,;:\s]+$/, '')
+    .trim()
+    .replace(/^nmaugongo$/i, 'Namugongo');
+}
+
 export function formatDateShort(isoOrDate: string): string {
   const d = new Date(isoOrDate);
   if (Number.isNaN(d.getTime())) return isoOrDate;
@@ -87,7 +101,7 @@ export function buildWhatsAppReceiptText(order: Order): string {
   lines.push(`Date: ${formatDateShort(order.createdAt)}`);
   lines.push(`Client: ${order.customerName}`);
   if (order.customerLocation) {
-    lines.push(`Location: ${order.customerLocation}`);
+    lines.push(`Location: ${formatDisplayLocation(order.customerLocation)}`);
   }
   lines.push(`----------------------------`);
   lines.push(`*ITEMS (Wood Frame Included)*`);
@@ -343,8 +357,8 @@ export function parseBackupJson(
     throw new Error('Invalid backup file format.');
   }
   const obj = parsed as { orders?: unknown; expenses?: unknown };
-  if (!Array.isArray(obj.orders) && !Array.isArray(obj.expenses)) {
-    throw new Error('Backup file has no orders or expenses.');
+  if (!Array.isArray(obj.orders) || !Array.isArray(obj.expenses)) {
+    throw new Error('Backup must include orders and expenses arrays.');
   }
 
   const validMethods = ['MTN MoMo', 'Airtel Money', 'Cash', 'Bank Transfer'];
@@ -438,6 +452,39 @@ export function parseBackupJson(
               : 'Pending',
             notes: typeof o.notes === 'string' && o.notes ? o.notes : undefined,
             dueDate: typeof o.dueDate === 'string' && o.dueDate ? o.dueDate : undefined,
+            pieceCosts:
+              o.pieceCosts && typeof o.pieceCosts === 'object'
+                ? {
+                    canvas: Math.max(
+                      0,
+                      Math.round(Number((o.pieceCosts as Record<string, unknown>).canvas) || 0)
+                    ),
+                    frame: Math.max(
+                      0,
+                      Math.round(Number((o.pieceCosts as Record<string, unknown>).frame) || 0)
+                    ),
+                    nails: Math.max(
+                      0,
+                      Math.round(Number((o.pieceCosts as Record<string, unknown>).nails) || 0)
+                    ),
+                    delivery: Math.max(
+                      0,
+                      Math.round(Number((o.pieceCosts as Record<string, unknown>).delivery) || 0)
+                    ),
+                    other: Math.max(
+                      0,
+                      Math.round(Number((o.pieceCosts as Record<string, unknown>).other) || 0)
+                    ),
+                  }
+                : undefined,
+            deliveredAt:
+              typeof o.deliveredAt === 'string' && o.deliveredAt ? o.deliveredAt : undefined,
+            depositPaidUgx:
+              typeof o.depositPaidUgx === 'number' && Number.isFinite(o.depositPaidUgx)
+                ? Math.max(0, Math.round(o.depositPaidUgx))
+                : undefined,
+            hasPhotoReview:
+              typeof o.hasPhotoReview === 'boolean' ? o.hasPhotoReview : undefined,
           };
         })
     : [];

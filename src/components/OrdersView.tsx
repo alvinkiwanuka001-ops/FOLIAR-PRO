@@ -11,6 +11,7 @@ import { Order } from '../types/foliar';
 import {
   buildWhatsAppReceiptUrl,
   formatDateShort,
+  formatDisplayLocation,
   formatUGX,
   formatUGXCompact,
   getOrderMetrics,
@@ -270,7 +271,9 @@ export function OrdersView({
                             </div>
                             <div className="text-xs text-[#6B707A] font-mono tabular-nums mt-0.5">
                               {order.orderNumber} · {formatDateShort(order.createdAt)}
-                              {order.customerLocation ? ` · ${order.customerLocation}` : ''}
+                              {order.customerLocation
+                                ? ` · ${formatDisplayLocation(order.customerLocation)}`
+                                : ''}
                             </div>
                           </button>
                         </td>

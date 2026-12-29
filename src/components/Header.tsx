@@ -1,11 +1,15 @@
 import { BarChart3, CalendarCheck2, Home, ReceiptText } from 'lucide-react';
 import { useScrollState } from '../hooks/useScrollState';
+import { SyncBadgeState } from '../hooks/useCloudSync';
 import { TabId } from '../types/foliar';
+import { PWAInstallButton } from './PWAInstallButton';
 
 interface HeaderProps {
   activeTab: TabId;
   onTabChange: (tab: TabId) => void;
   pendingBalanceCount: number;
+  syncStatus?: SyncBadgeState;
+  onSyncBadgeClick?: () => void;
 }
 
 const NAV_ITEMS: { id: TabId; label: string; icon: typeof Home }[] = [
@@ -19,8 +23,27 @@ export function Header({
   activeTab,
   onTabChange,
   pendingBalanceCount,
+  syncStatus,
+  onSyncBadgeClick,
 }: HeaderProps) {
   const { collapseProgress, isScrolled } = useScrollState();
+
+  const syncLabel =
+    syncStatus === 'synced'
+      ? 'Cloud Synced'
+      : syncStatus === 'syncing'
+      ? 'Syncing...'
+      : syncStatus === 'offline'
+      ? 'Offline'
+      : 'Local';
+  const syncDotClass =
+    syncStatus === 'synced'
+      ? 'bg-[#16A34A]'
+      : syncStatus === 'syncing'
+      ? 'bg-[#D97706] animate-pulse'
+      : syncStatus === 'offline'
+      ? 'bg-[#DC2626]'
+      : 'bg-[#8E939E]';
 
   const logoScale = 1 - collapseProgress * 0.56;
   const logoTranslateY = -collapseProgress * 44;
@@ -30,9 +53,24 @@ export function Header({
     <>
       {/* Centered scroll-reactive Foliar Logo */}
       <div
-        className="w-full flex items-center justify-center pt-[calc(0.5rem+env(safe-area-inset-top))] pb-0 md:pt-3 md:pb-1 overflow-hidden bg-white"
+        className="relative w-full flex items-center justify-center pt-[calc(0.5rem+env(safe-area-inset-top))] pb-0 md:pt-3 md:pb-1 overflow-hidden bg-white"
         aria-hidden={logoOpacity < 0.05}
       >
+        <div className="md:hidden absolute left-4 top-[calc(0.85rem+env(safe-area-inset-top))] z-20">
+          {syncStatus && (
+            <button
+              type="button"
+              onClick={onSyncBadgeClick}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[#F4F5F7] border border-black/[0.06] text-[10px] font-semibold text-[#0D0D10] whitespace-nowrap cursor-pointer"
+            >
+              <span className={`h-1.5 w-1.5 rounded-full shrink-0 ${syncDotClass}`} />
+              <span>{syncLabel}</span>
+            </button>
+          )}
+        </div>
+        <div className="md:hidden absolute right-4 top-[calc(0.75rem+env(safe-area-inset-top))] z-20">
+          <PWAInstallButton />
+        </div>
         <button
           type="button"
           onClick={() => onTabChange('home')}
@@ -97,6 +135,24 @@ export function Header({
             );
           })}
         </nav>
+        <div className="ml-2 flex items-center gap-2">
+          {syncStatus && (
+            <button
+              type="button"
+              onClick={onSyncBadgeClick}
+              title={
+                syncStatus === 'local'
+                  ? 'Sign in with Google to sync across devices'
+                  : `Sync status: ${syncLabel}`
+              }
+              className="inline-flex items-center gap-1.5 min-h-[34px] px-3 rounded-full bg-[#F4F5F7] border border-black/[0.06] hover:bg-[#E7E9ED] text-[11px] font-semibold text-[#0D0D10] whitespace-nowrap cursor-pointer transition-colors"
+            >
+              <span className={`h-1.5 w-1.5 rounded-full shrink-0 ${syncDotClass}`} />
+              <span>{syncLabel}</span>
+            </button>
+          )}
+          <PWAInstallButton />
+        </div>
       </header>
     </>
   );
